@@ -1,0 +1,36 @@
+# Multi-stage build for the standalone Blood multiplayer WebSocket + HTTP server.
+FROM ubuntu:24.04 AS builder
+
+ARG BLOOD_VERSION=0.0.19
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl clang lld libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /opt/blood \
+    && curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" \
+    | tar -xz -C /opt/blood
+
+ENV PATH="/opt/blood:${PATH}"
+ENV CC="clang"
+
+WORKDIR /src
+COPY workspace.blood ./
+COPY core ./core
+COPY render3d ./render3d
+COPY wasm ./wasm
+COPY server ./server
+
+RUN mkdir -p /out && blood build beatblood_server.main --opt=3 -o /out/beatblood-server
+
+FROM ubuntu:24.04 AS runtime
+
+RUN mkdir -p /srv/empty && chown 1000:1000 /srv/empty
+COPY --from=builder /out/beatblood-server /usr/local/bin/beatblood-server
+
+ENV PORT=8787
+ENV WEB_DIR=/srv/empty
+USER 1000:1000
+EXPOSE 8787
+
+CMD ["/usr/local/bin/beatblood-server"]

@@ -220,11 +220,20 @@ function startVsCpuMatch() {
   processStateUpdate(st, false);
 }
 
+function resolveWsUrl() {
+  const host = location.hostname;
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${location.host}/ws`;
+  }
+  return 'wss://bloodbeat.mrodhansen.com/ws';
+}
+
 function ensureOnlineSocket() {
   if (appState.ws && appState.ws.readyState === WebSocket.OPEN) return Promise.resolve(appState.ws);
+  $('onlineStatus').textContent = 'CONNECTING...';
   return new Promise((resolve, reject) => {
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/ws`);
+    const ws = new WebSocket(resolveWsUrl());
     appState.ws = ws;
     ws.onopen = () => resolve(ws);
     ws.onerror = () => reject(new Error('Server offline'));
