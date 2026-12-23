@@ -8,11 +8,12 @@ pub struct MatchState {
     pub bpm: f64,
     pub song_time_ms: f64,
     pub phase_timer_ms: f64,
+    pub countdown_stage: i64, // 4 = waiting, 3 = READY, 2 = SET, 1 = START
     pub last_beat_emitted: i64,
     pub round: i64,
     pub winner: i64, // -1 none, 0 P1, 1 P2
     pub round_winner: i64,
-    pub cpu_difficulty: u8, // 0 chill, 1 groove, 2 hyper
+    pub cpu_difficulty: u8,
     pub cpu_last_beat: i64,
     pub rng_state: u64,
     pub next_entity_id: u64,
@@ -55,9 +56,9 @@ pub fn MatchState.emit(mut s: MatchState, kind: u8, actor: u8, x: i64, z_pos: f6
 }
 
 pub fn track_bpm(track_id: u8) -> f64 {
-    if track_id == 1u8 { 128.0 }
-    else if track_id == 2u8 { 138.0 }
-    else { 116.0 }
+    if track_id == 1u8 { 130.0 }
+    else if track_id == 2u8 { 176.0 }
+    else { 120.0 }
 }
 
 pub fn MatchState.new(
@@ -72,13 +73,16 @@ pub fn MatchState.new(
     players.push(PlayerState.new(0u8, p1_char))
     players.push(PlayerState.new(1u8, p2_char))
     let safe_seed = if seed == 0u64 { 0xBEEF_1337_CAFEu64 } else { seed }
+    let bpm = track_bpm(track_id)
+    let period = beat_period_ms(bpm)
     MatchState {
         mode: mode,
         phase: MatchPhase.Countdown,
         track_id: track_id,
-        bpm: track_bpm(track_id),
+        bpm: bpm,
         song_time_ms: 0.0,
-        phase_timer_ms: 2400.0,
+        phase_timer_ms: period * 3.2,
+        countdown_stage: 4,
         last_beat_emitted: -1,
         round: 1,
         winner: -1,
@@ -106,17 +110,53 @@ pub fn MatchState.reset_round(mut s: MatchState) {
         s.players[i].z = if id == 0u8 { 1 } else { 8 }
         s.players[i].hp = MAX_HP
         s.players[i].combo = 0
-        s.players[i].hype = if s.players[i].hype < 25 { 25 } else { s.players[i].hype }
+        s.players[i].combo_armed = false
+        s.players[i].hype = if s.players[i].hype < 30 { 30 } else { s.players[i].hype }
         s.players[i].last_action_beat = -10
+        s.players[i].next_shot_beat = -10
+        s.players[i].next_barrier_beat = -10
         s.players[i].hit_flash_ms = 0.0
         s.players[i].cast_flash_ms = 0.0
+        s.players[i].shoot_anim_ms = 0.0
+        s.players[i].shield_anim_ms = 0.0
+        s.players[i].last_fnf_lane = -1
+        s.players[i].fnf_pose_ms = 0.0
         s.players[i].reflect_beats = 0
         s.players[i].overclock_shots = 0
         s.players[i].overclock_next_ms = 0.0
         s.players[i].fnf = FnfState.inactive()
     }
+    let period = beat_period_ms(s.bpm)
     s.phase = MatchPhase.Countdown
-    s.phase_timer_ms = 1800.0
+    s.phase_timer_ms = period * 3.0
+    s.countdown_stage = 4
+}
+
+pub fn MatchState.break_combo(mut s: MatchState, actor: u8, reason: i64) {
+    let idx = actor.to_u64()
+    if idx >= s.players.len() { return }
+    let prev = s.players[idx].combo
+    s.players[idx].combo = 0
+    s.players[idx].combo_armed = false
+    if prev >= 3 {
+        s.emit(EV_COMBO_BREAK, actor, s.players[idx].x, s.players[idx].z.to_f64(), prev, reason)
+    }
+}
+
+pub fn MatchState.award_combo_step(mut s: MatchState, actor: u8, grade: TimingGrade) {
+    let idx = actor.to_u64()
+    if idx >= s.players.len() { return }
+    let next_c = s.players[idx].combo + 1
+    s.players[idx].combo = next_c
+    s.players[idx].combo_armed = true
+    if next_c > s.players[idx].max_combo {
+        s.players[idx].max_combo = next_c
+    }
+    let pts = score_points_for_grade(grade, next_c)
+    s.players[idx].combo_score = s.players[idx].combo_score + pts
+    if next_c == 5 || next_c == 10 || next_c == 15 || next_c == 20 {
+        s.emit(EV_COMBO_MILESTONE, actor, s.players[idx].x, s.players[idx].z.to_f64(), next_c, combo_multiplier_pct(next_c))
+    }
 }
 
 pub fn MatchState.has_barrier_at(s: MatchState, x: i64, z: i64) -> bool {
@@ -141,12 +181,12 @@ pub fn MatchState.place_or_fortify_barrier(
     let max_z = if owner == 0u8 { 4 } else { 9 }
     if z < min_z || z > max_z { return }
 
-    // Don't place a barrier directly on top of the player standing there unless forced on seam
+    let cap = if fortified { 200 } else { MAX_BARRIER_HP }
     for i in 0u64..s.barriers.len() {
         if s.barriers[i].hp > 0 && s.barriers[i].x == x && s.barriers[i].z == z {
             let new_hp = s.barriers[i].hp + hp_add
-            let cap = if fortified || s.barriers[i].fortified { 120 } else { MAX_BARRIER_HP }
-            s.barriers[i].hp = if new_hp > cap { cap } else { new_hp }
+            let eff_cap = if fortified || s.barriers[i].fortified { 200 } else { MAX_BARRIER_HP }
+            s.barriers[i].hp = if new_hp > eff_cap { eff_cap } else { new_hp }
             if s.barriers[i].hp > s.barriers[i].max_hp {
                 s.barriers[i].max_hp = s.barriers[i].hp
             }
@@ -160,7 +200,6 @@ pub fn MatchState.place_or_fortify_barrier(
     }
 
     let id = s.alloc_id()
-    let cap = if fortified { 120 } else { MAX_BARRIER_HP }
     let init_hp = if hp_add > cap { cap } else { hp_add }
     s.barriers.push(Barrier {
         id: id,
@@ -224,7 +263,7 @@ pub fn MatchState.damage_player(mut s: MatchState, target: u8, amount: i64, atta
             s.emit(EV_MATCH_WIN, attacker, s.players[atk_idx].x, s.players[atk_idx].z.to_f64(), s.players[atk_idx].score, 0)
         } else {
             s.phase = MatchPhase.RoundOver
-            s.phase_timer_ms = 2200.0
+            s.phase_timer_ms = 2400.0
             s.emit(EV_ROUND_WIN, attacker, s.players[atk_idx].x, s.players[atk_idx].z.to_f64(), s.players[atk_idx].score, 0)
         }
     }
@@ -244,24 +283,10 @@ pub fn MatchState.add_hype(mut s: MatchState, actor: u8, amount: i64) {
     s.players[idx].hype = if next_h > MAX_HYPE { MAX_HYPE } else if next_h < 0 { 0 } else { next_h }
 }
 
-pub fn MatchState.best_ready_ability(s: MatchState, actor: u8) -> Option<u8> {
-    let idx = actor.to_u64()
-    let hype = s.players[idx].hype
-    let sel = s.players[idx].selected_ability
-    if hype >= ability_hype_cost(sel) {
-        return Option.Some(sel)
-    }
-    if hype >= ability_hype_cost(2u8) { return Option.Some(2u8) }
-    if hype >= ability_hype_cost(1u8) { return Option.Some(1u8) }
-    if hype >= ability_hype_cost(0u8) { return Option.Some(0u8) }
-    Option.None
-}
-
 pub fn MatchState.apply_fnf_input(mut s: MatchState, actor: u8, lane: u8) {
     let idx = actor.to_u64()
     if !s.players[idx].fnf.active { return }
 
-    // Find the closest pending note in this lane within the FNF good window
     let best_i: i64 = -1
     let best_err: f64 = 999999.0
     for i in 0u64..s.players[idx].fnf.notes.len() {
@@ -289,10 +314,12 @@ pub fn MatchState.apply_fnf_input(mut s: MatchState, actor: u8, lane: u8) {
         if grade == TimingGrade.Perfect || grade == TimingGrade.Great {
             s.players[idx].fnf.perfect_or_great = s.players[idx].fnf.perfect_or_great + 1
         }
-        s.players[idx].combo = s.players[idx].combo + 1
+        s.award_combo_step(actor, grade)
         s.players[idx].last_grade = grade
         s.players[idx].grade_timer_ms = 420.0
-        s.players[idx].cast_flash_ms = 240.0
+        s.players[idx].cast_flash_ms = 260.0
+        s.players[idx].last_fnf_lane = lane.to_i64()
+        s.players[idx].fnf_pose_ms = 320.0
         let grade_num = match grade {
             TimingGrade.Perfect => 3,
             TimingGrade.Great => 2,
@@ -301,9 +328,8 @@ pub fn MatchState.apply_fnf_input(mut s: MatchState, actor: u8, lane: u8) {
         }
         s.emit(EV_FNF_HIT, actor, lane.to_i64(), s.players[idx].z.to_f64(), deg, grade_num)
     } else {
-        // Ghost-tap miss in FNF lane
         s.players[idx].fnf.misses = s.players[idx].fnf.misses + 1
-        s.players[idx].combo = 0
+        s.break_combo(actor, 2)
         s.players[idx].last_grade = TimingGrade.Miss
         s.players[idx].grade_timer_ms = 420.0
         s.emit(EV_FNF_MISS, actor, lane.to_i64(), s.players[idx].z.to_f64(), 0, 1)
@@ -317,22 +343,12 @@ pub fn MatchState.apply_action(mut s: MatchState, actor: u8, action: ActionKind)
     let idx = actor.to_u64()
     if idx >= s.players.len() { return }
 
-    // Selection and cancel do not require beat timing
     match action {
-        ActionKind.CycleAbility => {
-            s.players[idx].selected_ability = (s.players[idx].selected_ability + 1u8) % 3u8
-            return
-        }
-        ActionKind.SelectAbility(slot) => {
-            if slot < 3u8 {
-                s.players[idx].selected_ability = slot
-            }
-            return
-        }
         ActionKind.CancelAbility => {
             if s.players[idx].fnf.active {
                 s.players[idx].fnf.active = false
                 s.players[idx].fnf.notes.clear()
+                s.players[idx].last_action_beat = evaluate_beat(s.song_time_ms, s.bpm).nearest_beat
                 s.emit(EV_ABILITY_FIZZLE, actor, s.players[idx].x, s.players[idx].z.to_f64(), 1, 0)
             }
             return
@@ -344,18 +360,17 @@ pub fn MatchState.apply_action(mut s: MatchState, actor: u8, action: ActionKind)
         _ => {}
     }
 
-    // If the player is currently in a real-time FNF ability lane:
-    // Directional inputs route directly into the 4 FNF lanes (Left=0, Down=1, Up=2, Right=3),
-    // and pressing ActivateAbility again lets them cancel cleanly to dodge!
+    // While channeling a real-time FNF lane: arrows hit lanes 0..3; pressing Q/W/E cancels out to dodge
     if s.players[idx].fnf.active {
         match action {
             ActionKind.MoveLeft => { s.apply_fnf_input(actor, 0u8); return }
             ActionKind.MoveDown => { s.apply_fnf_input(actor, 1u8); return }
             ActionKind.MoveUp => { s.apply_fnf_input(actor, 2u8); return }
             ActionKind.MoveRight => { s.apply_fnf_input(actor, 3u8); return }
-            ActionKind.ActivateAbility => {
+            ActionKind.ActivateSlot(_) => {
                 s.players[idx].fnf.active = false
                 s.players[idx].fnf.notes.clear()
+                s.players[idx].last_action_beat = evaluate_beat(s.song_time_ms, s.bpm).nearest_beat
                 s.emit(EV_ABILITY_FIZZLE, actor, s.players[idx].x, s.players[idx].z.to_f64(), 1, 0)
                 return
             }
@@ -366,41 +381,49 @@ pub fn MatchState.apply_action(mut s: MatchState, actor: u8, action: ActionKind)
     // Standard grid actions require on-beat timing (max 1 action per beat)
     let eval = evaluate_beat(s.song_time_ms, s.bpm)
     if eval.grade == TimingGrade.Miss || eval.nearest_beat == s.players[idx].last_action_beat {
-        s.players[idx].combo = 0
+        s.break_combo(actor, 1)
         s.players[idx].last_grade = TimingGrade.Miss
         s.players[idx].grade_timer_ms = 420.0
         s.emit(EV_OFF_BEAT, actor, s.players[idx].x, s.players[idx].z.to_f64(), round_i64(eval.offset_ms), 0)
         return
     }
 
-    // Check ActivateAbility before consuming the beat if not enough hype
-    if action == ActionKind.ActivateAbility {
-        let ready = s.best_ready_ability(actor)
-        match ready {
-            Option.None => {
-                s.emit(EV_OFF_BEAT, actor, s.players[idx].x, s.players[idx].z.to_f64(), -1, 1)
-                return
-            }
-            Option.Some(slot) => {
-                let cost = ability_hype_cost(slot)
-                s.players[idx].hype = s.players[idx].hype - cost
-                s.players[idx].last_action_beat = eval.nearest_beat
-                s.players[idx].last_grade = eval.grade
-                s.players[idx].grade_timer_ms = 480.0
-                s.players[idx].cast_flash_ms = 350.0
-                let chart = build_fnf_chart(s.players[idx].character, slot, s.song_time_ms, s.bpm, s.track_id)
-                s.players[idx].fnf = move chart
-                s.emit(EV_FNF_START, actor, s.players[idx].x, s.players[idx].z.to_f64(), slot.to_i64(), 0)
-                return
-            }
+    // Direct Q/W/E ability trigger (slot 0, 1, or 2)
+    if action is ActionKind.ActivateSlot(slot) {
+        if slot >= 3u8 { return }
+        let cost = ability_hype_cost(slot)
+        if s.players[idx].hype < cost {
+            s.emit(EV_OFF_BEAT, actor, s.players[idx].x, s.players[idx].z.to_f64(), -1, 1)
+            return
         }
+        s.players[idx].hype = s.players[idx].hype - cost
+        s.players[idx].last_action_beat = eval.nearest_beat
+        s.players[idx].last_grade = eval.grade
+        s.players[idx].grade_timer_ms = 480.0
+        s.players[idx].cast_flash_ms = 350.0
+        s.award_combo_step(actor, eval.grade)
+        let chart = build_fnf_chart(s.players[idx].character, slot, s.song_time_ms, s.bpm, s.track_id)
+        s.players[idx].fnf = move chart
+        s.emit(EV_FNF_START, actor, s.players[idx].x, s.players[idx].z.to_f64(), slot.to_i64(), 0)
+        return
     }
 
-    // Consume beat & award combo + hype
+    // Check shot (every 2nd beat) and barrier (every 3rd beat) cooldowns before consuming beat
+    if action == ActionKind.Shoot && eval.nearest_beat < s.players[idx].next_shot_beat {
+        s.emit(EV_COOLDOWN, actor, 0, s.players[idx].z.to_f64(), s.players[idx].next_shot_beat - eval.nearest_beat, 0)
+        return
+    }
+    if action == ActionKind.BuildBarrier && eval.nearest_beat < s.players[idx].next_barrier_beat {
+        s.emit(EV_COOLDOWN, actor, 1, s.players[idx].z.to_f64(), s.players[idx].next_barrier_beat - eval.nearest_beat, 0)
+        return
+    }
+
+    // Consume beat, increment combo & compute combo effectiveness multiplier!
     s.players[idx].last_action_beat = eval.nearest_beat
     s.players[idx].last_grade = eval.grade
     s.players[idx].grade_timer_ms = 480.0
-    s.players[idx].combo = s.players[idx].combo + 1
+    s.award_combo_step(actor, eval.grade)
+    let mult_pct = combo_multiplier_pct(s.players[idx].combo)
     let bonus_hype = hype_gain_for_grade(eval.grade)
 
     match action {
@@ -443,25 +466,30 @@ pub fn MatchState.apply_action(mut s: MatchState, actor: u8, action: ActionKind)
             }
         }
         ActionKind.Shoot => {
-            let dmg = shot_damage_for_grade(eval.grade)
+            s.players[idx].next_shot_beat = eval.nearest_beat + 2
+            let base_dmg = shot_damage_for_grade(eval.grade)
+            let dmg = (base_dmg * mult_pct) / 100
             let start_z = if actor == 0u8 {
                 s.players[idx].z.to_f64() + 0.45
             } else {
                 s.players[idx].z.to_f64() - 0.45
             }
+            s.players[idx].shoot_anim_ms = 260.0
             s.add_hype(actor, bonus_hype)
             s.spawn_bullet(actor, s.players[idx].x, start_z, dmg, 2.2, false, BulletKind.Standard)
         }
         ActionKind.BuildBarrier => {
-            let hp = barrier_hp_for_grade(eval.grade)
+            s.players[idx].next_barrier_beat = eval.nearest_beat + 3
+            let base_hp = barrier_hp_for_grade(eval.grade)
+            let hp = (base_hp * mult_pct) / 100
             let px = s.players[idx].x
             let pz = s.players[idx].z
-            // Place directly in front of player; if already at the seam row, place on seam row (front shield)
             let bz = if actor == 0u8 {
                 if pz < 4 { pz + 1 } else { 4 }
             } else {
                 if pz > 5 { pz - 1 } else { 5 }
             }
+            s.players[idx].shield_anim_ms = 280.0
             s.add_hype(actor, bonus_hype)
             s.place_or_fortify_barrier(actor, px, bz, hp, false)
         }
@@ -474,14 +502,12 @@ pub fn MatchState.tick(mut s: MatchState, dt_ms: f64) {
     let clamped_dt = if dt_ms > 100.0 { 100.0 } else { dt_ms }
     s.events.clear()
 
-    // Always advance song clock smoothly so music & visuals pulse continuously
     s.song_time_ms = s.song_time_ms + clamped_dt
     let period = beat_period_ms(s.bpm)
     let cur_beat = floor_i64(s.song_time_ms / period)
     if cur_beat > s.last_beat_emitted {
         s.last_beat_emitted = cur_beat
         s.emit(EV_BEAT, 0u8, 0, 0.0, cur_beat, 0)
-        // Decrement per-beat buffs
         for i in 0u64..s.players.len() {
             if s.players[i].reflect_beats > 0 {
                 s.players[i].reflect_beats = s.players[i].reflect_beats - 1
@@ -489,35 +515,52 @@ pub fn MatchState.tick(mut s: MatchState, dt_ms: f64) {
         }
     }
 
-    // Update timers on players & barriers
+    // Update animation timers
     for i in 0u64..s.players.len() {
         if s.players[i].grade_timer_ms > 0.0 {
-            s.players[i].grade_timer_ms = s.players[i].grade_timer_ms - clamped_dt
-            if s.players[i].grade_timer_ms < 0.0 { s.players[i].grade_timer_ms = 0.0 }
+            s.players[i].grade_timer_ms = if s.players[i].grade_timer_ms > clamped_dt { s.players[i].grade_timer_ms - clamped_dt } else { 0.0 }
         }
         if s.players[i].hit_flash_ms > 0.0 {
-            s.players[i].hit_flash_ms = s.players[i].hit_flash_ms - clamped_dt
-            if s.players[i].hit_flash_ms < 0.0 { s.players[i].hit_flash_ms = 0.0 }
+            s.players[i].hit_flash_ms = if s.players[i].hit_flash_ms > clamped_dt { s.players[i].hit_flash_ms - clamped_dt } else { 0.0 }
         }
         if s.players[i].cast_flash_ms > 0.0 {
-            s.players[i].cast_flash_ms = s.players[i].cast_flash_ms - clamped_dt
-            if s.players[i].cast_flash_ms < 0.0 { s.players[i].cast_flash_ms = 0.0 }
+            s.players[i].cast_flash_ms = if s.players[i].cast_flash_ms > clamped_dt { s.players[i].cast_flash_ms - clamped_dt } else { 0.0 }
+        }
+        if s.players[i].shoot_anim_ms > 0.0 {
+            s.players[i].shoot_anim_ms = if s.players[i].shoot_anim_ms > clamped_dt { s.players[i].shoot_anim_ms - clamped_dt } else { 0.0 }
+        }
+        if s.players[i].shield_anim_ms > 0.0 {
+            s.players[i].shield_anim_ms = if s.players[i].shield_anim_ms > clamped_dt { s.players[i].shield_anim_ms - clamped_dt } else { 0.0 }
+        }
+        if s.players[i].fnf_pose_ms > 0.0 {
+            s.players[i].fnf_pose_ms = if s.players[i].fnf_pose_ms > clamped_dt { s.players[i].fnf_pose_ms - clamped_dt } else { 0.0 }
         }
     }
     for i in 0u64..s.barriers.len() {
         if s.barriers[i].pulse_ms > 0.0 {
-            s.barriers[i].pulse_ms = s.barriers[i].pulse_ms - clamped_dt
-            if s.barriers[i].pulse_ms < 0.0 { s.barriers[i].pulse_ms = 0.0 }
+            s.barriers[i].pulse_ms = if s.barriers[i].pulse_ms > clamped_dt { s.barriers[i].pulse_ms - clamped_dt } else { 0.0 }
         }
     }
 
-    // Handle match phase transitions
+    // Match phase transitions with beat-synced READY -> SET -> START! callouts
     match s.phase {
         MatchPhase.Countdown => {
             s.phase_timer_ms = s.phase_timer_ms - clamped_dt
+            let beats_left = s.phase_timer_ms / period
+            if s.countdown_stage == 4 && beats_left <= 3.0 {
+                s.countdown_stage = 3
+                s.emit(EV_COUNTDOWN, 0u8, 0, 0.0, 3, s.round) // READY!
+            } else if s.countdown_stage == 3 && beats_left <= 2.0 {
+                s.countdown_stage = 2
+                s.emit(EV_COUNTDOWN, 0u8, 0, 0.0, 2, s.round) // SET!
+            } else if s.countdown_stage == 2 && beats_left <= 1.0 {
+                s.countdown_stage = 1
+                s.emit(EV_COUNTDOWN, 0u8, 0, 0.0, 1, s.round) // DROP THE BEAT!
+            }
             if s.phase_timer_ms <= 0.0 {
                 s.phase = MatchPhase.Playing
                 s.phase_timer_ms = 0.0
+                s.countdown_stage = 0
             }
             return
         }
@@ -535,26 +578,28 @@ pub fn MatchState.tick(mut s: MatchState, dt_ms: f64) {
         MatchPhase.Playing => {}
     }
 
-    // 1. CPU AI decision on beat if VsCpu mode
+    // Break combo if an armed player skipped a full beat without acting!
+    for p in 0u8..2u8 {
+        let idx = p.to_u64()
+        if s.players[idx].combo_armed && s.players[idx].combo > 0 && !s.players[idx].fnf.active {
+            let expected_beat = s.players[idx].last_action_beat + 1
+            let deadline_ms = expected_beat.to_f64() * period + GOOD_WINDOW_MS
+            if s.song_time_ms > deadline_ms {
+                s.break_combo(p, 0)
+            }
+        }
+    }
+
     if s.mode == GameMode.VsCpu {
         s.step_cpu_ai()
     }
-
-    // 2. Check Vex Overclock scheduled barrage shots
     s.step_overclock_shots()
-
-    // 3. Check FNF note timeouts & completion for both players
     s.step_fnf_lanes()
-
-    // 4. Advance bullets & check bullet-vs-bullet collisions, barriers, reflectors, and player hits
     s.step_bullets(clamped_dt, period)
-
-    // 5. Detonate Lyra beat-hazards
     s.step_hazards()
 }
 
 priv fn MatchState.step_bullets(mut s: MatchState, dt_ms: f64, period_ms: f64) {
-    // Move all alive bullets
     for i in 0u64..s.bullets.len() {
         if !s.bullets[i].alive { continue }
         s.bullets[i].prev_z = s.bullets[i].z_pos
@@ -565,7 +610,7 @@ priv fn MatchState.step_bullets(mut s: MatchState, dt_ms: f64, period_ms: f64) {
         }
     }
 
-    // Bullet vs Bullet collision: two opposing bullets in the same lane destroy each other!
+    // Bullet vs Bullet mutual destruction
     let n = s.bullets.len()
     for i in 0u64..n {
         if !s.bullets[i].alive { continue }
@@ -573,7 +618,6 @@ priv fn MatchState.step_bullets(mut s: MatchState, dt_ms: f64, period_ms: f64) {
             if !s.bullets[j].alive { continue }
             if s.bullets[i].owner == s.bullets[j].owner { continue }
             if s.bullets[i].x != s.bullets[j].x { continue }
-            // Check proximity OR crossing between prev_z and z_pos
             let zi = s.bullets[i].z_pos
             let zj = s.bullets[j].z_pos
             let pzi = s.bullets[i].prev_z
@@ -583,7 +627,6 @@ priv fn MatchState.step_bullets(mut s: MatchState, dt_ms: f64, period_ms: f64) {
             if close || crossed {
                 let clash_z = (zi + zj) * 0.5
                 let clash_x = s.bullets[i].x
-                // Rail beams pierce standard bullets; everything else mutually destroys!
                 if !s.bullets[i].piercing { s.bullets[i].alive = false }
                 if !s.bullets[j].piercing { s.bullets[j].alive = false }
                 s.emit(EV_BULLET_CLASH, 0u8, clash_x, clash_z, 0, 0)
@@ -592,7 +635,6 @@ priv fn MatchState.step_bullets(mut s: MatchState, dt_ms: f64, period_ms: f64) {
         }
     }
 
-    // Bullet vs Barriers & Bullet vs Players
     let reflected_spawns = Vec.new<Bullet>()
     for i in 0u64..s.bullets.len() {
         if !s.bullets[i].alive { continue }
@@ -605,7 +647,6 @@ priv fn MatchState.step_bullets(mut s: MatchState, dt_ms: f64, period_ms: f64) {
         let piercing = s.bullets[i].piercing
         let is_shockwave = s.bullets[i].kind == BulletKind.Shockwave
 
-        // Check enemy barriers in same lane
         for bi in 0u64..s.barriers.len() {
             if s.barriers[bi].hp <= 0 { continue }
             if s.barriers[bi].owner == owner { continue }
@@ -631,7 +672,6 @@ priv fn MatchState.step_bullets(mut s: MatchState, dt_ms: f64, period_ms: f64) {
 
         if !s.bullets[i].alive { continue }
 
-        // Check hit on enemy player
         let e_idx = enemy.to_u64()
         let ex = s.players[e_idx].x
         let ez = s.players[e_idx].z.to_f64()
@@ -640,7 +680,6 @@ priv fn MatchState.step_bullets(mut s: MatchState, dt_ms: f64, period_ms: f64) {
             if hit_p {
                 s.bullets[i].alive = false
                 if s.players[e_idx].reflect_beats > 0 {
-                    // Bastion's Fortress Reflect bounces enemy bullet back at 1.8x damage!
                     let ref_dir = if enemy == 0u8 { 1.0 } else { -1.0 }
                     let ref_dmg = (dmg * 18) / 10
                     let id = s.alloc_id()
@@ -660,7 +699,6 @@ priv fn MatchState.step_bullets(mut s: MatchState, dt_ms: f64, period_ms: f64) {
                     s.emit(EV_REFLECT, enemy, bx, ez, ref_dmg, 0)
                 } else {
                     s.damage_player(enemy, dmg, owner)
-                    // Shockwave knocks enemy back 1 row toward their backline!
                     if is_shockwave && s.phase == MatchPhase.Playing {
                         let knock_z = if enemy == 0u8 {
                             if s.players[e_idx].z > 0 { s.players[e_idx].z - 1 } else { 0 }
@@ -676,24 +714,19 @@ priv fn MatchState.step_bullets(mut s: MatchState, dt_ms: f64, period_ms: f64) {
         }
     }
 
-    // Append reflected bullets and prune dead bullets & broken barriers
     for r in move reflected_spawns {
         s.bullets.push(r)
     }
 
     let live_bullets = Vec.new<Bullet>()
     for i in 0u64..s.bullets.len() {
-        if s.bullets[i].alive {
-            live_bullets.push(s.bullets[i])
-        }
+        if s.bullets[i].alive { live_bullets.push(s.bullets[i]) }
     }
     s.bullets = move live_bullets
 
     let live_barriers = Vec.new<Barrier>()
     for i in 0u64..s.barriers.len() {
-        if s.barriers[i].hp > 0 {
-            live_barriers.push(s.barriers[i])
-        }
+        if s.barriers[i].hp > 0 { live_barriers.push(s.barriers[i]) }
     }
     s.barriers = move live_barriers
 }

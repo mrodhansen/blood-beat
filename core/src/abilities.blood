@@ -5,14 +5,13 @@ pub fn MatchState.step_fnf_lanes(mut s: MatchState) {
         let idx = p.to_u64()
         if !s.players[idx].fnf.active { continue }
 
-        // Mark notes past the late miss window as missed
         for i in 0u64..s.players[idx].fnf.notes.len() {
             if s.players[idx].fnf.notes[i].status == NoteStatus.Pending {
                 if s.song_time_ms > s.players[idx].fnf.notes[i].target_ms + FNF_GOOD_MS {
                     let lane = s.players[idx].fnf.notes[i].lane
                     s.players[idx].fnf.notes[i].status = NoteStatus.Missed
                     s.players[idx].fnf.misses = s.players[idx].fnf.misses + 1
-                    s.players[idx].combo = 0
+                    s.break_combo(p, 2)
                     s.emit(EV_FNF_MISS, p, lane.to_i64(), s.players[idx].z.to_f64(), 0, 0)
                 }
             }
@@ -48,14 +47,14 @@ pub fn MatchState.check_fnf_completion(mut s: MatchState, actor: u8) {
     let pg = s.players[idx].fnf.perfect_or_great
     s.players[idx].fnf.active = false
     s.players[idx].fnf.notes.clear()
+    // Gracefully sync last_action_beat so exiting an FNF lane never drops combo on the exit frame
+    s.players[idx].last_action_beat = evaluate_beat(s.song_time_ms, s.bpm).nearest_beat
 
-    // Need >= 70% note accuracy to unleash the ability
     let accuracy_pct = (hits * 100) / total
     if accuracy_pct >= 70 {
         let encore = (hits == total && misses == 0 && pg == total)
         s.execute_ability(actor, slot, encore)
     } else {
-        // Fizzle: refund 10 hype and play record scratch
         s.add_hype(actor, 10)
         s.emit(EV_ABILITY_FIZZLE, actor, s.players[idx].x, s.players[idx].z.to_f64(), slot.to_i64(), accuracy_pct)
     }
@@ -69,14 +68,16 @@ pub fn MatchState.execute_ability(mut s: MatchState, actor: u8, slot: u8, encore
     let px = s.players[idx].x
     let pz = s.players[idx].z
     let start_z = if actor == 0u8 { pz.to_f64() + 0.45 } else { pz.to_f64() - 0.45 }
-    let boost_num: i64 = if encore { 135 } else { 100 }
+    let encore_pct: i64 = if encore { 135 } else { 100 }
+    let combo_pct: i64 = combo_multiplier_pct(s.players[idx].combo)
+    let boost_num: i64 = (encore_pct * combo_pct) / 100
+
     s.players[idx].cast_flash_ms = 650.0
     s.emit(EV_ABILITY_FIRE, actor, px, pz.to_f64(), slot.to_i64(), if encore { 1 } else { 0 })
 
     match ch {
         CharacterId.Vex => {
             if slot == 0u8 {
-                // Triple Volley: 3-lane spread (or 5-lane if Encore!)
                 let dmg = (24 * boost_num) / 100
                 s.spawn_bullet(actor, px, start_z, dmg, 2.4, false, BulletKind.Spread)
                 if px - 1 >= 0 { s.spawn_bullet(actor, px - 1, start_z, dmg, 2.4, false, BulletKind.Spread) }
@@ -86,18 +87,15 @@ pub fn MatchState.execute_ability(mut s: MatchState, actor: u8, slot: u8, encore
                     if px + 2 < GRID_W { s.spawn_bullet(actor, px + 2, start_z, dmg - 6, 2.4, false, BulletKind.Spread) }
                 }
             } else if slot == 1u8 {
-                // Railgun Drop: fast piercing beam that punches right through barriers!
                 let dmg = (42 * boost_num) / 100
                 s.spawn_bullet(actor, px, start_z, dmg, 4.2, true, BulletKind.Rail)
             } else {
-                // Overclock Barrage: 5 (or 7 on Encore) homing-column shots on every half-beat
                 s.players[idx].overclock_shots = if encore { 7 } else { 5 }
                 s.players[idx].overclock_next_ms = s.song_time_ms + 40.0
             }
         }
         CharacterId.Bastion => {
             if slot == 0u8 {
-                // Aegis Line: 3-wide fortified golden barrier wall in front of you
                 let bar_hp = (75 * boost_num) / 100
                 let bz = if actor == 0u8 {
                     if pz < 4 { pz + 1 } else { 4 }
@@ -108,28 +106,24 @@ pub fn MatchState.execute_ability(mut s: MatchState, actor: u8, slot: u8, encore
                 if px - 1 >= 0 { s.place_or_fortify_barrier(actor, px - 1, bz, bar_hp, true) }
                 if px + 1 < GRID_W { s.place_or_fortify_barrier(actor, px + 1, bz, bar_hp, true) }
             } else if slot == 1u8 {
-                // Seismic Bass: 3-lane shockwave that deals 2x damage to barriers and knocks enemy back!
                 let dmg = (28 * boost_num) / 100
                 s.spawn_bullet(actor, px, start_z, dmg, 2.6, false, BulletKind.Shockwave)
                 if px - 1 >= 0 { s.spawn_bullet(actor, px - 1, start_z, dmg, 2.6, false, BulletKind.Shockwave) }
                 if px + 1 < GRID_W { s.spawn_bullet(actor, px + 1, start_z, dmg, 2.6, false, BulletKind.Shockwave) }
             } else {
-                // Fortress Reflect: 4 beats (6 on Encore) of golden projectile reflector + heal
                 s.players[idx].reflect_beats = if encore { 6 } else { 4 }
-                let heal = if encore { 35 } else { 25 }
+                let heal = ((if encore { 35 } else { 25 }) * combo_pct) / 100
                 s.heal_player(actor, heal)
-                // Also raise a protective gold wall in front
                 let bz = if actor == 0u8 {
                     if pz < 4 { pz + 1 } else { 4 }
                 } else {
                     if pz > 5 { pz - 1 } else { 5 }
                 }
-                s.place_or_fortify_barrier(actor, px, bz, 80, true)
+                s.place_or_fortify_barrier(actor, px, bz, (80 * combo_pct) / 100, true)
             }
         }
         CharacterId.Lyra => {
             if slot == 0u8 {
-                // Phase Blink: leave shadow barrier, blink to mirror lane, fire fast ghost shot
                 let old_x = px
                 let mirror_x = (GRID_W - 1) - px
                 let target_x = if mirror_x == old_x {
@@ -139,7 +133,7 @@ pub fn MatchState.execute_ability(mut s: MatchState, actor: u8, slot: u8, encore
                 }
                 if !s.has_barrier_at(target_x, pz) {
                     s.players[idx].x = target_x
-                    s.place_or_fortify_barrier(actor, old_x, pz, 45, false)
+                    s.place_or_fortify_barrier(actor, old_x, pz, (45 * combo_pct) / 100, false)
                 }
                 let dmg = (26 * boost_num) / 100
                 let ex = s.players[e_idx].x
@@ -148,12 +142,10 @@ pub fn MatchState.execute_ability(mut s: MatchState, actor: u8, slot: u8, encore
                     s.spawn_bullet(actor, ex, start_z, dmg - 4, 3.2, false, BulletKind.Ghost)
                 }
             } else if slot == 1u8 {
-                // Tempo Disrupt: drop 4 (6 on Encore) telegraphed beat-mines on opponent's 5x5 grid
                 let period = beat_period_ms(s.bpm)
                 let count: i64 = if encore { 6 } else { 4 }
                 let dmg = (30 * boost_num) / 100
                 let min_z = if enemy == 0u8 { 0 } else { 5 }
-                // Always target enemy's current tile first, then random tiles
                 s.spawn_hazard(actor, s.players[e_idx].x, s.players[e_idx].z, period * 2.0, dmg, 0)
                 for _k in 1i64..count {
                     let hx = s.rand_range(GRID_W)
@@ -161,10 +153,9 @@ pub fn MatchState.execute_ability(mut s: MatchState, actor: u8, slot: u8, encore
                     s.spawn_hazard(actor, hx, hz, period * 2.0, dmg, 0)
                 }
             } else {
-                // Symphony Nova: checkerboard beat-storm across half of opponent's 5x5 grid + lifesteal!
                 let period = beat_period_ms(s.bpm)
                 let dmg = (36 * boost_num) / 100
-                let lifesteal = if encore { 25 } else { 18 }
+                let lifesteal = ((if encore { 25 } else { 18 }) * combo_pct) / 100
                 let min_z = if enemy == 0u8 { 0 } else { 5 }
                 let parity = (s.players[e_idx].x + s.players[e_idx].z) % 2
                 for gx in 0..GRID_W {
@@ -215,9 +206,10 @@ pub fn MatchState.step_overclock_shots(mut s: MatchState) {
             } else {
                 s.players[idx].z.to_f64() - 0.45
             }
+            let dmg = (18 * combo_multiplier_pct(s.players[idx].combo)) / 100
             s.players[idx].overclock_shots = s.players[idx].overclock_shots - 1
             s.players[idx].overclock_next_ms = s.song_time_ms + half_beat
-            s.spawn_bullet(p, target_x, start_z, 18, 3.4, false, BulletKind.Spread)
+            s.spawn_bullet(p, target_x, start_z, dmg, 3.4, false, BulletKind.Spread)
         }
     }
 }
@@ -246,9 +238,7 @@ pub fn MatchState.step_hazards(mut s: MatchState) {
 
     let live = Vec.new<Hazard>()
     for i in 0u64..s.hazards.len() {
-        if s.hazards[i].active {
-            live.push(s.hazards[i])
-        }
+        if s.hazards[i].active { live.push(s.hazards[i]) }
     }
     s.hazards = move live
 }

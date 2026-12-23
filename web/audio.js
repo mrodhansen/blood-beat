@@ -1,54 +1,16 @@
-// Live Web Audio rhythm engine: 3 distinct tracks + harmonized FNF synth-vocals + tactical SFX.
+// Studio ACE Music banger player + Gemini TTS arcade announcer + punchy FNF arrow SFX engine!
 
-const TRACK_CONFIGS = [
-  {
-    // Track 0: NEON PULSE — 116 BPM D Minor Electro-Funk
-    bpm: 116,
-    rootMidi: 50, // D3
-    scale: [0, 2, 3, 5, 7, 8, 10, 12, 14, 15, 17, 19],
-    bassPattern: [0, -1, 0, 7, -1, 5, 3, 5, 0, -1, 0, 10, 7, -1, 5, 3],
-    chordBars: [
-      [0, 3, 7, 10],   // Dm7
-      [5, 8, 12, 15],  // Gm7
-      [8, 12, 15, 19], // Bbmaj7
-      [7, 10, 14, 17], // Am7
-    ],
-    kickSteps: [1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0],
-    snareSteps: [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1],
-    hatSteps: [1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1],
-  },
-  {
-    // Track 1: BLOOD DRIVE — 128 BPM F# Minor Cyber Synthwave
-    bpm: 128,
-    rootMidi: 54, // F#3
-    scale: [0, 2, 3, 5, 7, 8, 10, 12, 14, 15, 17, 19],
-    bassPattern: [0, 0, 12, 0, 3, 3, 15, 3, 8, 8, 20, 8, 7, 7, 19, 10],
-    chordBars: [
-      [0, 3, 7, 12],
-      [8, 12, 15, 19],
-      [3, 7, 10, 15],
-      [7, 10, 14, 19],
-    ],
-    kickSteps: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
-    snareSteps: [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
-    hatSteps: [0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 1, 1],
-  },
-  {
-    // Track 2: HYPER OVERDRIVE — 138 BPM C Minor Arcade Breakbeat
-    bpm: 138,
-    rootMidi: 48, // C3
-    scale: [0, 2, 3, 5, 7, 8, 10, 12, 14, 15, 17, 19],
-    bassPattern: [0, -1, 12, 0, -1, 7, 10, -1, 8, -1, 8, 7, 5, -1, 3, 2],
-    chordBars: [
-      [0, 3, 7, 10],
-      [8, 12, 15, 19],
-      [5, 8, 12, 15],
-      [7, 11, 14, 19],
-    ],
-    kickSteps: [1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0],
-    snareSteps: [0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1],
-    hatSteps: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
-  },
+const TRACK_META = [
+  { id: 0, url: './assets/music/track0.m4a', bpm: 120, rootMidi: 53, scale: [0, 2, 4, 5, 7, 9, 11, 12, 14, 16, 17, 19] }, // F Major
+  { id: 1, url: './assets/music/track1.m4a', bpm: 130, rootMidi: 54, scale: [0, 2, 3, 5, 7, 8, 10, 12, 14, 15, 17, 19] }, // F# Minor
+  { id: 2, url: './assets/music/track2.m4a', bpm: 176, rootMidi: 48, scale: [0, 2, 3, 5, 7, 8, 10, 12, 14, 15, 17, 19] }, // C Minor
+];
+
+const VOICE_KEYS = [
+  'ready', 'set', 'start',
+  'round1', 'round2', 'final_round',
+  'encore', 'combo_break', 'on_fire', 'unstoppable',
+  'knockout', 'victory', 'defeat', 'fizzle',
 ];
 
 function midiToHz(midi) {
@@ -61,11 +23,20 @@ export class BeatAudioEngine {
     this.master = null;
     this.musicGain = null;
     this.sfxGain = null;
+    this.voiceGain = null;
+    this.analyser = null;
+    this.freqData = null;
     this.noiseBuf = null;
     this.muted = false;
-    this.trackId = 0;
-    this.lastStepScheduled = -1;
+    this.trackId = 1;
+    this.trackBuffers = new Map();
+    this.voiceBuffers = new Map();
+    this.currentSource = null;
+    this.musicPlaying = false;
+    this.musicStartCtxTime = 0;
+    this.musicOffsetAtStart = 0;
     this.fnfDuckActive = false;
+    this.preloadStarted = false;
   }
 
   ensureStarted() {
@@ -73,25 +44,33 @@ export class BeatAudioEngine {
       const AC = window.AudioContext || window.webkitAudioContext;
       this.ctx = new AC();
       this.master = this.ctx.createGain();
-      this.master.gain.value = this.muted ? 0 : 0.72;
+      this.master.gain.value = this.muted ? 0 : 0.82;
 
       const comp = this.ctx.createDynamicsCompressor();
-      comp.threshold.value = -10;
-      comp.ratio.value = 5;
+      comp.threshold.value = -9;
+      comp.ratio.value = 4.5;
       comp.attack.value = 0.003;
-      comp.release.value = 0.12;
+      comp.release.value = 0.1;
 
       this.musicGain = this.ctx.createGain();
-      this.musicGain.gain.value = 0.56;
+      this.musicGain.gain.value = 0.72;
       this.sfxGain = this.ctx.createGain();
-      this.sfxGain.gain.value = 0.82;
+      this.sfxGain.gain.value = 0.92;
+      this.voiceGain = this.ctx.createGain();
+      this.voiceGain.gain.value = 1.05;
 
-      this.musicGain.connect(comp);
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 64;
+      this.analyser.smoothingTimeConstant = 0.72;
+      this.freqData = new Uint8Array(this.analyser.frequencyBinCount);
+
+      this.musicGain.connect(this.analyser);
+      this.analyser.connect(comp);
       this.sfxGain.connect(comp);
+      this.voiceGain.connect(comp);
       comp.connect(this.master);
       this.master.connect(this.ctx.destination);
 
-      // Build reusable white noise buffer for hats/snares/explosions
       const len = this.ctx.sampleRate;
       this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
       const data = this.noiseBuf.getChannelData(0);
@@ -100,291 +79,279 @@ export class BeatAudioEngine {
     if (this.ctx.state === 'suspended') {
       this.ctx.resume();
     }
+    if (!this.preloadStarted) {
+      this.preloadStarted = true;
+      this._preloadAll();
+    }
+  }
+
+  async _preloadAll() {
+    for (const key of VOICE_KEYS) {
+      fetch(`./assets/voice/${key}.wav`)
+        .then((r) => (r.ok ? r.arrayBuffer() : null))
+        .then((buf) => (buf && this.ctx ? this.ctx.decodeAudioData(buf) : null))
+        .then((decoded) => {
+          if (decoded) this.voiceBuffers.set(key, decoded);
+        })
+        .catch(() => {});
+    }
+    for (const tr of TRACK_META) {
+      this._loadTrack(tr.id);
+    }
+  }
+
+  async _loadTrack(trackId) {
+    if (this.trackBuffers.has(trackId)) return this.trackBuffers.get(trackId);
+    const meta = TRACK_META[trackId] || TRACK_META[0];
+    try {
+      const resp = await fetch(meta.url);
+      if (!resp.ok) return null;
+      const ab = await resp.arrayBuffer();
+      if (!this.ctx) return null;
+      const decoded = await this.ctx.decodeAudioData(ab);
+      this.trackBuffers.set(trackId, decoded);
+      if (this.musicPlaying && this.trackId === trackId && !this.currentSource) {
+        this._startBufferSource(decoded, this.musicOffsetAtStart);
+      }
+      return decoded;
+    } catch (_) {
+      return null;
+    }
   }
 
   setMuted(m) {
     this.muted = m;
     if (this.master && this.ctx) {
-      this.master.gain.setTargetAtTime(m ? 0 : 0.72, this.ctx.currentTime, 0.02);
+      this.master.gain.setTargetAtTime(m ? 0 : 0.82, this.ctx.currentTime, 0.02);
     }
   }
 
-  resetTrack(trackId) {
-    this.trackId = trackId % TRACK_CONFIGS.length;
-    this.lastStepScheduled = -1;
+  stopMusic() {
+    this.musicPlaying = false;
+    if (this.currentSource) {
+      try {
+        this.currentSource.stop();
+      } catch (_) {}
+      this.currentSource.disconnect();
+      this.currentSource = null;
+    }
   }
 
-  // Called each animation frame with Blood's authoritative songTimeMs so music stays 100% locked to the beat grid!
+  startTrack(trackId, initialSongMs = 0) {
+    this.ensureStarted();
+    this.stopMusic();
+    this.trackId = trackId % TRACK_META.length;
+    this.musicPlaying = true;
+    this.musicOffsetAtStart = Math.max(0, initialSongMs * 0.001);
+    const cached = this.trackBuffers.get(this.trackId);
+    if (cached) {
+      this._startBufferSource(cached, this.musicOffsetAtStart);
+    } else {
+      this._loadTrack(this.trackId);
+    }
+  }
+
+  _startBufferSource(buffer, offsetSec) {
+    if (!this.ctx || !buffer) return;
+    if (this.currentSource) {
+      try {
+        this.currentSource.stop();
+      } catch (_) {}
+      this.currentSource.disconnect();
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+    src.connect(this.musicGain);
+    const wrapped = offsetSec % buffer.duration;
+    this.musicStartCtxTime = this.ctx.currentTime - wrapped;
+    src.start(0, wrapped);
+    this.currentSource = src;
+  }
+
+  // Keep studio MP3 playback gently ducked during FNF solos so arrows + vocals punch through!
   syncMusic(songTimeMs, anyFnfActive) {
     if (!this.ctx || this.ctx.state !== 'running') return;
-    const cfg = TRACK_CONFIGS[this.trackId] || TRACK_CONFIGS[0];
-    const stepMs = 60000 / cfg.bpm / 4; // 16th-note resolution
-    const curStep = Math.floor(songTimeMs / stepMs);
-
-    // Subtle music filter/duck when someone launches an FNF solo so their harmonized vocals shine!
     if (this.fnfDuckActive !== anyFnfActive) {
       this.fnfDuckActive = anyFnfActive;
-      this.musicGain.gain.setTargetAtTime(anyFnfActive ? 0.44 : 0.58, this.ctx.currentTime, 0.05);
+      this.musicGain.gain.setTargetAtTime(anyFnfActive ? 0.5 : 0.74, this.ctx.currentTime, 0.05);
     }
-
-    if (curStep < this.lastStepScheduled - 8) {
-      this.lastStepScheduled = curStep - 1;
-    }
-    if (curStep <= this.lastStepScheduled) return;
-
-    // Catch up max 2 steps to avoid bursts after tab switch
-    const startStep = Math.max(this.lastStepScheduled + 1, curStep - 1);
-    const now = this.ctx.currentTime;
-    for (let s = startStep; s <= curStep; s++) {
-      this._playMusicStep(cfg, s, now + 0.005);
-    }
-    this.lastStepScheduled = curStep;
-  }
-
-  _playMusicStep(cfg, globalStep, t) {
-    const stepInBar = ((globalStep % 16) + 16) % 16;
-    const barIdx = Math.floor(globalStep / 16) % cfg.chordBars.length;
-    const beatDur = 60 / cfg.bpm;
-
-    if (cfg.kickSteps[stepInBar]) this._kick(t, stepInBar % 4 === 0 ? 1.0 : 0.75);
-    if (cfg.snareSteps[stepInBar]) this._snare(t, 0.62);
-    if (cfg.hatSteps[stepInBar]) this._hat(t, stepInBar % 2 === 0 ? 0.22 : 0.14);
-
-    // Subtle crisp metronome tick on every quarter beat so players feel the exact grid pulse
-    if (stepInBar % 4 === 0) {
-      this._beatPulseClick(t, stepInBar === 0);
-    }
-
-    // Bass synth
-    const bassNote = cfg.bassPattern[stepInBar];
-    if (bassNote >= 0) {
-      const freq = midiToHz(cfg.rootMidi - 12 + bassNote);
-      this._bass(t, freq, beatDur * 0.42);
-    }
-
-    // Chord stab on beat 0 and beat 2.5
-    if (stepInBar === 0 || stepInBar === 10) {
-      const chord = cfg.chordBars[barIdx];
-      this._chordStab(t, chord.map((iv) => midiToHz(cfg.rootMidi + 12 + iv)), stepInBar === 0 ? beatDur * 1.4 : beatDur * 0.55);
-    }
-
-    // Light melodic synth arp when nobody is doing an FNF solo
-    if (!this.fnfDuckActive && stepInBar % 2 === 0) {
-      const chord = cfg.chordBars[barIdx];
-      const arpNote = chord[(stepInBar / 2) % chord.length];
-      this._arp(t, midiToHz(cfg.rootMidi + 24 + arpNote), beatDur * 0.25);
+    // Keep playback aligned if online sync jumped >180ms
+    const buf = this.trackBuffers.get(this.trackId);
+    if (this.musicPlaying && buf && this.currentSource) {
+      const expected = (songTimeMs * 0.001) % buf.duration;
+      const actual = ((this.ctx.currentTime - this.musicStartCtxTime) % buf.duration + buf.duration) % buf.duration;
+      const drift = Math.min(Math.abs(expected - actual), buf.duration - Math.abs(expected - actual));
+      if (drift > 0.22) {
+        this._startBufferSource(buf, expected);
+      }
     }
   }
 
-  _kick(t, vel) {
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(145, t);
-    osc.frequency.exponentialRampToValueAtTime(38, t + 0.11);
-    g.gain.setValueAtTime(0.95 * vel, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
-    osc.connect(g);
-    g.connect(this.musicGain);
-    osc.start(t);
-    osc.stop(t + 0.2);
-  }
-
-  _snare(t, vel) {
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuf;
-    const hp = this.ctx.createBiquadFilter();
-    hp.type = 'bandpass';
-    hp.frequency.value = 1800;
-    hp.Q.value = 0.8;
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.55 * vel, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
-    src.connect(hp);
-    hp.connect(g);
-    g.connect(this.musicGain);
-    src.start(t);
-    src.stop(t + 0.15);
-
-    const tone = this.ctx.createOscillator();
-    const tg = this.ctx.createGain();
-    tone.type = 'triangle';
-    tone.frequency.setValueAtTime(210, t);
-    tone.frequency.exponentialRampToValueAtTime(110, t + 0.06);
-    tg.gain.setValueAtTime(0.35 * vel, t);
-    tg.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
-    tone.connect(tg);
-    tg.connect(this.musicGain);
-    tone.start(t);
-    tone.stop(t + 0.09);
-  }
-
-  _hat(t, vel) {
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuf;
-    const hp = this.ctx.createBiquadFilter();
-    hp.type = 'highpass';
-    hp.frequency.value = 7800;
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(vel, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.045);
-    src.connect(hp);
-    hp.connect(g);
-    g.connect(this.musicGain);
-    src.start(t);
-    src.stop(t + 0.05);
-  }
-
-  _beatPulseClick(t, isDownbeat) {
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(isDownbeat ? 980 : 660, t);
-    g.gain.setValueAtTime(isDownbeat ? 0.12 : 0.06, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.025);
-    osc.connect(g);
-    g.connect(this.musicGain);
-    osc.start(t);
-    osc.stop(t + 0.03);
-  }
-
-  _bass(t, freq, dur) {
-    const osc = this.ctx.createOscillator();
-    const flt = this.ctx.createBiquadFilter();
-    const g = this.ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(freq, t);
-    flt.type = 'lowpass';
-    flt.frequency.setValueAtTime(920, t);
-    flt.frequency.exponentialRampToValueAtTime(210, t + dur);
-    flt.Q.value = 3.2;
-    g.gain.setValueAtTime(0.42, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    osc.connect(flt);
-    flt.connect(g);
-    g.connect(this.musicGain);
-    osc.start(t);
-    osc.stop(t + dur + 0.02);
-  }
-
-  _chordStab(t, freqs, dur) {
-    const flt = this.ctx.createBiquadFilter();
-    flt.type = 'lowpass';
-    flt.frequency.setValueAtTime(2400, t);
-    flt.frequency.exponentialRampToValueAtTime(520, t + dur);
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.11, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    flt.connect(g);
-    g.connect(this.musicGain);
-    for (const f of freqs) {
-      const osc = this.ctx.createOscillator();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(f, t);
-      osc.connect(flt);
-      osc.start(t);
-      osc.stop(t + dur + 0.02);
+  getSpectrumBands(count = 12) {
+    if (!this.analyser || !this.freqData) return null;
+    this.analyser.getByteFrequencyData(this.freqData);
+    const out = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      out[i] = this.freqData[Math.min(this.freqData.length - 1, i + 1)] / 255;
     }
+    return out;
   }
 
-  _arp(t, freq, dur) {
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(freq, t);
-    const flt = this.ctx.createBiquadFilter();
-    flt.type = 'lowpass';
-    flt.frequency.value = 1800;
-    g.gain.setValueAtTime(0.065, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    osc.connect(flt);
-    flt.connect(g);
-    g.connect(this.musicGain);
-    osc.start(t);
-    osc.stop(t + dur + 0.01);
-  }
-
-  // FNF Harmonized Character Vocal Synth — locked to the playing track's musical key!
-  playFnfVocal(characterCode, scaleDegree, gradeNum) {
+  playVoice(key) {
     if (!this.ctx || this.ctx.state !== 'running') return;
-    const cfg = TRACK_CONFIGS[this.trackId] || TRACK_CONFIGS[0];
-    const idx = Math.max(0, Math.min(cfg.scale.length - 1, scaleDegree));
-    const octaveBoost = characterCode === 'bastion' ? 0 : characterCode === 'lyra' ? 24 : 12;
-    const midi = cfg.rootMidi + octaveBoost + cfg.scale[idx];
-    const freq = midiToHz(midi);
+    const buf = this.voiceBuffers.get(key);
+    if (!buf) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    // Brief music duck while the hype announcer speaks!
     const t = this.ctx.currentTime;
-    const dur = 0.22;
+    this.musicGain.gain.cancelScheduledValues(t);
+    this.musicGain.gain.setTargetAtTime(0.42, t, 0.02);
+    this.musicGain.gain.setTargetAtTime(this.fnfDuckActive ? 0.5 : 0.74, t + Math.min(1.1, buf.duration), 0.08);
+    src.connect(this.voiceGain);
+    src.start(t);
+  }
 
-    const osc = this.ctx.createOscillator();
+  // Loud, juicy, musical FNF arrow hit SFX: percussion snap + harmonized character vocal synth + sparkle!
+  playFnfArrowSfx(characterCode, lane, scaleDegree, gradeNum, combo = 1) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const meta = TRACK_META[this.trackId] || TRACK_META[0];
+    const idx = Math.max(0, Math.min(meta.scale.length - 1, scaleDegree));
+    const octaveBoost = characterCode === 'bastion' ? 0 : characterCode === 'lyra' ? 24 : 12;
+    const freq = midiToHz(meta.rootMidi + octaveBoost + meta.scale[idx]);
+    const t = this.ctx.currentTime;
+    const dur = 0.24;
+
+    // 1. Crisp arcade rhythm snap/click transient (distinct pitch per lane!)
+    const snapOsc = this.ctx.createOscillator();
+    const snapGain = this.ctx.createGain();
+    snapOsc.type = 'triangle';
+    const lanePitch = [520, 660, 820, 980][lane % 4];
+    snapOsc.frequency.setValueAtTime(lanePitch * 1.4, t);
+    snapOsc.frequency.exponentialRampToValueAtTime(lanePitch * 0.55, t + 0.05);
+    snapGain.gain.setValueAtTime(0.42, t);
+    snapGain.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+    snapOsc.connect(snapGain);
+    snapGain.connect(this.sfxGain);
+    snapOsc.start(t);
+    snapOsc.stop(t + 0.065);
+
+    // 2. Character-voiced FNF harmonized synth lead
+    const osc1 = this.ctx.createOscillator();
     const osc2 = this.ctx.createOscillator();
     const formant = this.ctx.createBiquadFilter();
     const g = this.ctx.createGain();
 
     if (characterCode === 'vex') {
-      osc.type = 'square';
+      osc1.type = 'square';
       osc2.type = 'sawtooth';
-      osc2.detune.value = 11;
+      osc2.detune.value = 12;
       formant.type = 'bandpass';
-      formant.frequency.setValueAtTime(1600, t);
-      formant.frequency.exponentialRampToValueAtTime(2400, t + 0.07);
-      formant.Q.value = 2.4;
+      formant.frequency.setValueAtTime(1700, t);
+      formant.frequency.exponentialRampToValueAtTime(2600, t + 0.09);
+      formant.Q.value = 2.0;
     } else if (characterCode === 'bastion') {
-      osc.type = 'sawtooth';
+      osc1.type = 'sawtooth';
       osc2.type = 'square';
-      osc2.detune.value = -14;
+      osc2.detune.value = -15;
       formant.type = 'lowpass';
-      formant.frequency.setValueAtTime(1250, t);
-      formant.frequency.exponentialRampToValueAtTime(480, t + dur);
-      formant.Q.value = 4.5;
+      formant.frequency.setValueAtTime(1500, t);
+      formant.frequency.exponentialRampToValueAtTime(520, t + dur);
+      formant.Q.value = 4.2;
     } else {
-      // Lyra shimmering vocal formant
-      osc.type = 'triangle';
+      osc1.type = 'triangle';
       osc2.type = 'sine';
-      osc2.detune.value = 8;
+      osc2.detune.value = 9;
       formant.type = 'bandpass';
-      formant.frequency.setValueAtTime(2100, t);
-      formant.frequency.exponentialRampToValueAtTime(1400, t + dur);
-      formant.Q.value = 3.0;
+      formant.frequency.setValueAtTime(2200, t);
+      formant.frequency.exponentialRampToValueAtTime(1500, t + dur);
+      formant.Q.value = 2.6;
     }
 
-    osc.frequency.setValueAtTime(freq * 0.96, t);
-    osc.frequency.exponentialRampToValueAtTime(freq, t + 0.025);
-    osc2.frequency.setValueAtTime(freq * 1.002, t);
+    osc1.frequency.setValueAtTime(freq * 0.94, t);
+    osc1.frequency.exponentialRampToValueAtTime(freq, t + 0.025);
+    osc2.frequency.setValueAtTime(freq * 1.003, t);
 
-    const vol = gradeNum >= 3 ? 0.52 : gradeNum >= 2 ? 0.42 : 0.34;
+    const vol = gradeNum >= 3 ? 0.62 : gradeNum >= 2 ? 0.5 : 0.4;
     g.gain.setValueAtTime(0.001, t);
-    g.gain.linearRampToValueAtTime(vol, t + 0.012);
+    g.gain.linearRampToValueAtTime(vol, t + 0.01);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
 
-    osc.connect(formant);
+    osc1.connect(formant);
     osc2.connect(formant);
     formant.connect(g);
     g.connect(this.sfxGain);
-    osc.start(t);
+    osc1.start(t);
     osc2.start(t);
-    osc.stop(t + dur + 0.02);
+    osc1.stop(t + dur + 0.02);
     osc2.stop(t + dur + 0.02);
+
+    // 3. Perfect hit high-combo harmonic bell ping
+    if (gradeNum >= 3) {
+      const ping = this.ctx.createOscillator();
+      const pg = this.ctx.createGain();
+      ping.type = 'sine';
+      ping.frequency.setValueAtTime(freq * 2 * (1 + Math.min(combo, 12) * 0.01), t);
+      pg.gain.setValueAtTime(0.18, t);
+      pg.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+      ping.connect(pg);
+      pg.connect(this.sfxGain);
+      ping.start(t);
+      ping.stop(t + 0.15);
+    }
   }
 
-  playEvent(ev, players) {
+  playEvent(ev, players, localSlot = 0) {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const t = this.ctx.currentTime;
-    const actorChar = players?.[ev.actor]?.character || 'vex';
+    const actor = players?.[ev.actor];
+    const actorChar = actor?.character || 'vex';
 
     switch (ev.kind) {
-      case 'shot': {
+      case 'countdown': {
+        if (ev.value === 3) this.playVoice('ready');
+        else if (ev.value === 2) this.playVoice('set');
+        else if (ev.value === 1) this.playVoice('start');
+        break;
+      }
+      case 'combo_milestone': {
+        if (ev.actor === localSlot) {
+          if (ev.value === 5) this.playVoice('on_fire');
+          else if (ev.value === 10 || ev.value === 15 || ev.value === 20) this.playVoice('unstoppable');
+        }
+        break;
+      }
+      case 'combo_break': {
+        if (ev.actor === localSlot && ev.value >= 5) {
+          this.playVoice('combo_break');
+        }
         const osc = this.ctx.createOscillator();
         const g = this.ctx.createGain();
-        osc.type = ev.value >= 28 ? 'sawtooth' : 'triangle';
-        const base = ev.value >= 28 ? 720 : ev.value >= 18 ? 560 : 420;
-        osc.frequency.setValueAtTime(base, t);
-        osc.frequency.exponentialRampToValueAtTime(140, t + 0.11);
-        g.gain.setValueAtTime(0.32, t);
-        g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(220, t);
+        osc.frequency.exponentialRampToValueAtTime(65, t + 0.22);
+        g.gain.setValueAtTime(0.24, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
         osc.connect(g);
         g.connect(this.sfxGain);
         osc.start(t);
-        osc.stop(t + 0.13);
+        osc.stop(t + 0.25);
+        break;
+      }
+      case 'shot': {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = ev.value >= 30 ? 'sawtooth' : 'triangle';
+        const base = Math.min(1100, 480 + ev.value * 9);
+        osc.frequency.setValueAtTime(base, t);
+        osc.frequency.exponentialRampToValueAtTime(135, t + 0.12);
+        g.gain.setValueAtTime(0.36, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
+        osc.connect(g);
+        g.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.14);
         break;
       }
       case 'bullet_clash': {
@@ -392,16 +359,16 @@ export class BeatAudioEngine {
         src.buffer = this.noiseBuf;
         const bp = this.ctx.createBiquadFilter();
         bp.type = 'bandpass';
-        bp.frequency.setValueAtTime(2600, t);
-        bp.frequency.exponentialRampToValueAtTime(600, t + 0.14);
+        bp.frequency.setValueAtTime(2800, t);
+        bp.frequency.exponentialRampToValueAtTime(620, t + 0.15);
         const g = this.ctx.createGain();
-        g.gain.setValueAtTime(0.45, t);
-        g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+        g.gain.setValueAtTime(0.5, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.17);
         src.connect(bp);
         bp.connect(g);
         g.connect(this.sfxGain);
         src.start(t);
-        src.stop(t + 0.17);
+        src.stop(t + 0.18);
         break;
       }
       case 'barrier_built': {
@@ -409,8 +376,8 @@ export class BeatAudioEngine {
         const g = this.ctx.createGain();
         osc.type = 'sine';
         osc.frequency.setValueAtTime(220, t);
-        osc.frequency.exponentialRampToValueAtTime(520, t + 0.12);
-        g.gain.setValueAtTime(0.34, t);
+        osc.frequency.exponentialRampToValueAtTime(560, t + 0.12);
+        g.gain.setValueAtTime(0.38, t);
         g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
         osc.connect(g);
         g.connect(this.sfxGain);
@@ -425,38 +392,38 @@ export class BeatAudioEngine {
         const lp = this.ctx.createBiquadFilter();
         lp.type = 'lowpass';
         lp.frequency.setValueAtTime(1600, t);
-        lp.frequency.exponentialRampToValueAtTime(140, t + 0.26);
+        lp.frequency.exponentialRampToValueAtTime(130, t + 0.28);
         const g = this.ctx.createGain();
-        g.gain.setValueAtTime(0.55, t);
-        g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+        g.gain.setValueAtTime(0.58, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
         src.connect(lp);
         lp.connect(g);
         g.connect(this.sfxGain);
         src.start(t);
-        src.stop(t + 0.3);
+        src.stop(t + 0.32);
         break;
       }
       case 'player_hit': {
         const osc = this.ctx.createOscillator();
         const g = this.ctx.createGain();
         osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(180, t);
-        osc.frequency.exponentialRampToValueAtTime(55, t + 0.18);
-        g.gain.setValueAtTime(0.48, t);
-        g.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+        osc.frequency.setValueAtTime(185, t);
+        osc.frequency.exponentialRampToValueAtTime(52, t + 0.19);
+        g.gain.setValueAtTime(0.52, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.21);
         osc.connect(g);
         g.connect(this.sfxGain);
         osc.start(t);
-        osc.stop(t + 0.21);
+        osc.stop(t + 0.22);
         break;
       }
       case 'reflect': {
         const osc = this.ctx.createOscillator();
         const g = this.ctx.createGain();
         osc.type = 'triangle';
-        osc.frequency.setValueAtTime(480, t);
-        osc.frequency.exponentialRampToValueAtTime(1240, t + 0.14);
-        g.gain.setValueAtTime(0.4, t);
+        osc.frequency.setValueAtTime(520, t);
+        osc.frequency.exponentialRampToValueAtTime(1360, t + 0.14);
+        g.gain.setValueAtTime(0.45, t);
         g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
         osc.connect(g);
         g.connect(this.sfxGain);
@@ -465,43 +432,44 @@ export class BeatAudioEngine {
         break;
       }
       case 'fnf_start': {
-        // Rising chime signaling FNF solo lane open
-        [523.25, 659.25, 783.99].forEach((f, idx) => {
+        [523.25, 659.25, 783.99, 1046.5].forEach((f, idx) => {
           const osc = this.ctx.createOscillator();
           const g = this.ctx.createGain();
           osc.type = 'triangle';
-          osc.frequency.setValueAtTime(f, t + idx * 0.04);
-          g.gain.setValueAtTime(0.22, t + idx * 0.04);
-          g.gain.exponentialRampToValueAtTime(0.001, t + idx * 0.04 + 0.14);
+          osc.frequency.setValueAtTime(f, t + idx * 0.035);
+          g.gain.setValueAtTime(0.26, t + idx * 0.035);
+          g.gain.exponentialRampToValueAtTime(0.001, t + idx * 0.035 + 0.14);
           osc.connect(g);
           g.connect(this.sfxGain);
-          osc.start(t + idx * 0.04);
-          osc.stop(t + idx * 0.04 + 0.16);
+          osc.start(t + idx * 0.035);
+          osc.stop(t + idx * 0.035 + 0.16);
         });
         break;
       }
       case 'fnf_hit': {
-        this.playFnfVocal(actorChar, ev.value, ev.extra);
+        this.playFnfArrowSfx(actorChar, ev.x, ev.value, ev.extra, actor?.combo || 1);
         break;
       }
-      case 'fnf_miss':
-      case 'ability_fizzle': {
-        // Classic FNF detuned flat vocal miss / record scratch
+      case 'fnf_miss': {
         const osc = this.ctx.createOscillator();
         const g = this.ctx.createGain();
         osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(155, t);
-        osc.frequency.linearRampToValueAtTime(88, t + 0.16);
-        g.gain.setValueAtTime(0.28, t);
-        g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+        osc.frequency.setValueAtTime(160, t);
+        osc.frequency.linearRampToValueAtTime(78, t + 0.17);
+        g.gain.setValueAtTime(0.35, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
         osc.connect(g);
         g.connect(this.sfxGain);
         osc.start(t);
-        osc.stop(t + 0.19);
+        osc.stop(t + 0.2);
+        break;
+      }
+      case 'ability_fizzle': {
+        if (ev.actor === localSlot) this.playVoice('fizzle');
         break;
       }
       case 'ability_fire': {
-        // Big chord burst on ability launch!
+        if (ev.extra === 1) this.playVoice('encore');
         const notes = ev.extra === 1 ? [523.25, 659.25, 783.99, 1046.5] : [440, 554.37, 659.25];
         notes.forEach((f) => {
           const osc = this.ctx.createOscillator();
@@ -510,9 +478,9 @@ export class BeatAudioEngine {
           osc.frequency.setValueAtTime(f, t);
           const flt = this.ctx.createBiquadFilter();
           flt.type = 'lowpass';
-          flt.frequency.setValueAtTime(3200, t);
-          flt.frequency.exponentialRampToValueAtTime(400, t + 0.35);
-          g.gain.setValueAtTime(0.18, t);
+          flt.frequency.setValueAtTime(3400, t);
+          flt.frequency.exponentialRampToValueAtTime(420, t + 0.35);
+          g.gain.setValueAtTime(0.22, t);
           g.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
           osc.connect(flt);
           flt.connect(g);
@@ -522,33 +490,26 @@ export class BeatAudioEngine {
         });
         break;
       }
-      case 'off_beat': {
+      case 'off_beat':
+      case 'cooldown': {
         const osc = this.ctx.createOscillator();
         const g = this.ctx.createGain();
         osc.type = 'square';
-        osc.frequency.setValueAtTime(110, t);
-        g.gain.setValueAtTime(0.14, t);
-        g.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+        osc.frequency.setValueAtTime(ev.kind === 'cooldown' ? 180 : 105, t);
+        g.gain.setValueAtTime(0.16, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.055);
         osc.connect(g);
         g.connect(this.sfxGain);
         osc.start(t);
-        osc.stop(t + 0.07);
+        osc.stop(t + 0.06);
         break;
       }
-      case 'round_win':
+      case 'round_win': {
+        this.playVoice('knockout');
+        break;
+      }
       case 'match_win': {
-        [392, 523.25, 659.25, 783.99].forEach((f, idx) => {
-          const osc = this.ctx.createOscillator();
-          const g = this.ctx.createGain();
-          osc.type = 'triangle';
-          osc.frequency.setValueAtTime(f, t + idx * 0.08);
-          g.gain.setValueAtTime(0.3, t + idx * 0.08);
-          g.gain.exponentialRampToValueAtTime(0.001, t + idx * 0.08 + 0.32);
-          osc.connect(g);
-          g.connect(this.sfxGain);
-          osc.start(t + idx * 0.08);
-          osc.stop(t + idx * 0.08 + 0.35);
-        });
+        this.playVoice(ev.actor === localSlot ? 'victory' : 'defeat');
         break;
       }
     }

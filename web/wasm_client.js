@@ -7,16 +7,14 @@ export const ACTION = {
   MOVE_DOWN: 4,
   SHOOT: 5,
   BUILD_BARRIER: 6,
-  ACTIVATE_ABILITY: 7,
-  CYCLE_ABILITY: 8,
   CANCEL_ABILITY: 9,
   FNF_LEFT: 10,
   FNF_DOWN: 11,
   FNF_UP: 12,
   FNF_RIGHT: 13,
-  SELECT_ABILITY_0: 14,
-  SELECT_ABILITY_1: 15,
-  SELECT_ABILITY_2: 16,
+  ABILITY_Q: 14,
+  ABILITY_W: 15,
+  ABILITY_E: 16,
 };
 
 export const CHARACTERS = [
@@ -24,47 +22,41 @@ export const CHARACTERS = [
     id: 0,
     code: 'vex',
     name: 'VEX',
-    role: 'Neon Synth-Sniper',
     color: '#00f0ff',
-    accent: '#ff2a9d',
     abilities: [
-      { slot: 0, cost: 30, notes: 4, name: 'Triple Volley', desc: '3-lane beat spread (5-lane on Encore)' },
-      { slot: 1, cost: 60, notes: 6, name: 'Railgun Drop', desc: 'Piercing laser beam punches through barriers' },
-      { slot: 2, cost: 100, notes: 8, name: 'Overclock Barrage', desc: '5-shot homing salvo on every half-beat' },
+      { key: 'Q', cost: 30, name: 'VOLLEY' },
+      { key: 'W', cost: 60, name: 'RAILGUN' },
+      { key: 'E', cost: 100, name: 'BARRAGE' },
     ],
   },
   {
     id: 1,
     code: 'bastion',
     name: 'BASTION',
-    role: 'Heavy Bass Architect',
     color: '#ffb703',
-    accent: '#ff3b30',
     abilities: [
-      { slot: 0, cost: 30, notes: 4, name: 'Aegis Line', desc: '3-wide fortified golden barrier wall' },
-      { slot: 1, cost: 60, notes: 6, name: 'Seismic Bass', desc: '3-lane wave shatters barriers & knocks back' },
-      { slot: 2, cost: 100, notes: 8, name: 'Fortress Reflect', desc: 'Bounces bullets back at 1.8x dmg + heals 25 HP' },
+      { key: 'Q', cost: 30, name: 'AEGIS' },
+      { key: 'W', cost: 60, name: 'SEISMIC' },
+      { key: 'E', cost: 100, name: 'REFLECT' },
     ],
   },
   {
     id: 2,
     code: 'lyra',
     name: 'LYRA',
-    role: 'Phantom Tempo Weaver',
     color: '#b54cff',
-    accent: '#00f5a0',
     abilities: [
-      { slot: 0, cost: 30, notes: 4, name: 'Phase Blink', desc: 'Blink to mirror lane, leave decoy & fire ghost shot' },
-      { slot: 1, cost: 60, notes: 6, name: 'Tempo Disrupt', desc: 'Drops 4 beat-mines on opponent tiles' },
-      { slot: 2, cost: 100, notes: 8, name: 'Symphony Nova', desc: 'Checkerboard beat-storm with HP lifesteal' },
+      { key: 'Q', cost: 30, name: 'BLINK' },
+      { key: 'W', cost: 60, name: 'MINES' },
+      { key: 'E', cost: 100, name: 'NOVA' },
     ],
   },
 ];
 
 export const TRACKS = [
-  { id: 0, name: 'NEON PULSE', bpm: 116, keyName: 'D Minor', vibe: 'Electro-Funk Groove' },
-  { id: 1, name: 'BLOOD DRIVE', bpm: 128, keyName: 'F# Minor', vibe: 'Cyber Synthwave' },
-  { id: 2, name: 'HYPER OVERDRIVE', bpm: 138, keyName: 'C Minor', vibe: 'Arcade Breakbeat' },
+  { id: 0, name: 'CYBER FUNK', bpm: 120 },
+  { id: 1, name: 'BLOOD DRIVE', bpm: 130 },
+  { id: 2, name: 'NEURO BOSS', bpm: 176 },
 ];
 
 export class BloodWasmEngine {

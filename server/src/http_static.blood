@@ -105,6 +105,9 @@ pub fn content_type_for(path: str) -> str {
     else if path.ends_with(".jpg") || path.ends_with(".jpeg") { "image/jpeg" }
     else if path.ends_with(".svg") { "image/svg+xml" }
     else if path.ends_with(".wav") { "audio/wav" }
+    else if path.ends_with(".mp3") { "audio/mpeg" }
+    else if path.ends_with(".m4a") { "audio/mp4" }
+    else if path.ends_with(".ogg") { "audio/ogg" }
     else { "application/octet-stream" }
 }
 

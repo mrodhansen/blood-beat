@@ -1,13 +1,9 @@
 namespace beatblood_core
 
-/// Tactical rhythm AI for Player 2 in VsCpu mode.
-/// Plays strictly on beat, dodges hazards/bullets, builds cover before launching FNF solos,
-/// and strikes its own FNF notes in real time so players can counter-play!
 pub fn MatchState.step_cpu_ai(mut s: MatchState) {
     let p2_idx: u64 = 1u64
     let p1_idx: u64 = 0u64
 
-    // If CPU is currently playing an FNF mini-song, hit upcoming notes near their target time
     if s.players[p2_idx].fnf.active {
         let hit_chance: i64 = if s.cpu_difficulty == 0u8 { 74 } else if s.cpu_difficulty == 1u8 { 86 } else { 95 }
         for i in 0u64..s.players[p2_idx].fnf.notes.len() {
@@ -19,9 +15,9 @@ pub fn MatchState.step_cpu_ai(mut s: MatchState) {
                     if roll < hit_chance {
                         s.apply_fnf_input(1u8, n.lane)
                     } else {
-                        // Intentionally miss occasionally so CPU feels human
                         s.players[p2_idx].fnf.notes[i].status = NoteStatus.Missed
                         s.players[p2_idx].fnf.misses = s.players[p2_idx].fnf.misses + 1
+                        s.break_combo(1u8, 2)
                         s.emit(EV_FNF_MISS, 1u8, n.lane.to_i64(), s.players[p2_idx].z.to_f64(), 0, 0)
                         s.check_fnf_completion(1u8)
                     }
@@ -32,14 +28,12 @@ pub fn MatchState.step_cpu_ai(mut s: MatchState) {
         return
     }
 
-    // Only act right near the beat center
     let eval = evaluate_beat(s.song_time_ms, s.bpm)
     if eval.abs_error_ms > 55.0 || eval.nearest_beat == s.cpu_last_beat {
         return
     }
     s.cpu_last_beat = eval.nearest_beat
 
-    // On Chill difficulty, skip some beats to give players breathing room
     if s.cpu_difficulty == 0u8 && (s.rand_range(100) < 28) {
         return
     }
@@ -47,8 +41,9 @@ pub fn MatchState.step_cpu_ai(mut s: MatchState) {
     let cx = s.players[p2_idx].x
     let cz = s.players[p2_idx].z
     let p1x = s.players[p1_idx].x
+    let can_shoot = eval.nearest_beat >= s.players[p2_idx].next_shot_beat
+    let can_barrier = eval.nearest_beat >= s.players[p2_idx].next_barrier_beat
 
-    // 1. Check immediate hazard on CPU's tile — dodge!
     let in_hazard = false
     for i in 0u64..s.hazards.len() {
         if s.hazards[i].active && s.hazards[i].x == cx && s.hazards[i].z == cz {
@@ -66,7 +61,6 @@ pub fn MatchState.step_cpu_ai(mut s: MatchState) {
         }
     }
 
-    // 2. Check incoming P1 bullet in CPU's lane
     let incoming_bullet = false
     let incoming_piercing = false
     for i in 0u64..s.bullets.len() {
@@ -80,16 +74,15 @@ pub fn MatchState.step_cpu_ai(mut s: MatchState) {
 
     if incoming_bullet {
         let roll = s.rand_range(100)
-        if !incoming_piercing && roll < 40 {
-            // Clash bullet-on-bullet or raise barrier!
-            if roll < 22 {
+        if !incoming_piercing && roll < 42 {
+            if roll < 22 && can_shoot {
                 s.apply_action(1u8, ActionKind.Shoot)
-            } else {
+                return
+            } else if can_barrier {
                 s.apply_action(1u8, ActionKind.BuildBarrier)
+                return
             }
-            return
         }
-        // Sidestep
         if cx > 0 && !s.has_barrier_at(cx - 1, cz) {
             s.apply_action(1u8, ActionKind.MoveLeft)
             return
@@ -99,51 +92,46 @@ pub fn MatchState.step_cpu_ai(mut s: MatchState) {
         }
     }
 
-    // 3. If CPU has enough hype for an ability, prefer having a barrier first, then launch FNF!
     let front_z = if cz > 5 { cz - 1 } else { 5 }
     let has_cover = s.has_barrier_at(cx, front_z)
     if s.players[p2_idx].hype >= 60 {
-        if !has_cover && s.rand_range(100) < 60 {
+        if !has_cover && can_barrier && s.rand_range(100) < 60 {
             s.apply_action(1u8, ActionKind.BuildBarrier)
             return
         }
-        if s.players[p2_idx].hype >= 100 {
-            s.players[p2_idx].selected_ability = 2u8
-        } else {
-            s.players[p2_idx].selected_ability = 1u8
-        }
-        s.apply_action(1u8, ActionKind.ActivateAbility)
+        let slot: u8 = if s.players[p2_idx].hype >= 100 { 2u8 } else { 1u8 }
+        s.apply_action(1u8, ActionKind.ActivateSlot(slot))
         return
     } else if s.players[p2_idx].hype >= 30 && s.rand_range(100) < 22 {
-        s.players[p2_idx].selected_ability = 0u8
-        s.apply_action(1u8, ActionKind.ActivateAbility)
+        s.apply_action(1u8, ActionKind.ActivateSlot(0u8))
         return
     }
 
-    // 4. Line up with P1 and shoot, or build tactical cover
     if cx == p1x {
         let r = s.rand_range(100)
-        if r < 68 {
+        if r < 68 && can_shoot {
             s.apply_action(1u8, ActionKind.Shoot)
-        } else if !has_cover && r < 85 {
+        } else if !has_cover && can_barrier && r < 86 {
             s.apply_action(1u8, ActionKind.BuildBarrier)
         } else if cz > 6 && !s.has_barrier_at(cx, cz - 1) {
             s.apply_action(1u8, ActionKind.MoveDown)
         } else if cz < 8 && !s.has_barrier_at(cx, cz + 1) {
             s.apply_action(1u8, ActionKind.MoveUp)
-        } else {
-            s.apply_action(1u8, ActionKind.Shoot)
+        } else if cx > 0 && !s.has_barrier_at(cx - 1, cz) {
+            s.apply_action(1u8, ActionKind.MoveLeft)
+        } else if cx + 1 < GRID_W && !s.has_barrier_at(cx + 1, cz) {
+            s.apply_action(1u8, ActionKind.MoveRight)
         }
     } else if cx < p1x {
-        if s.rand_range(100) < 72 && !s.has_barrier_at(cx + 1, cz) {
+        if (s.rand_range(100) < 76 || !can_shoot) && !s.has_barrier_at(cx + 1, cz) {
             s.apply_action(1u8, ActionKind.MoveRight)
-        } else {
+        } else if can_shoot {
             s.apply_action(1u8, ActionKind.Shoot)
         }
     } else {
-        if s.rand_range(100) < 72 && !s.has_barrier_at(cx - 1, cz) {
+        if (s.rand_range(100) < 76 || !can_shoot) && !s.has_barrier_at(cx - 1, cz) {
             s.apply_action(1u8, ActionKind.MoveLeft)
-        } else {
+        } else if can_shoot {
             s.apply_action(1u8, ActionKind.Shoot)
         }
     }

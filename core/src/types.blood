@@ -6,16 +6,16 @@ pub const ARENA_DEPTH: i64 = 10
 pub const MAX_HP: i64 = 100
 pub const MAX_HYPE: i64 = 100
 pub const WIN_SCORE: i64 = 3
-pub const MAX_BARRIER_HP: i64 = 100
+pub const MAX_BARRIER_HP: i64 = 160
 
 // Timing windows in milliseconds around the nearest beat
-pub const PERFECT_WINDOW_MS: f64 = 65.0
-pub const GREAT_WINDOW_MS: f64 = 125.0
+pub const PERFECT_WINDOW_MS: f64 = 68.0
+pub const GREAT_WINDOW_MS: f64 = 128.0
 pub const GOOD_WINDOW_MS: f64 = 185.0
 
 // FNF note hit windows in milliseconds
-pub const FNF_PERFECT_MS: f64 = 75.0
-pub const FNF_GREAT_MS: f64 = 140.0
+pub const FNF_PERFECT_MS: f64 = 78.0
+pub const FNF_GREAT_MS: f64 = 142.0
 pub const FNF_GOOD_MS: f64 = 205.0
 
 @derive(Copy, Eq, bind.Pack)
@@ -54,14 +54,11 @@ pub fn CharacterId.code(c: CharacterId) -> str {
 @derive(Copy, Eq, bind.Pack)
 pub enum GameMode {
     VsCpu,
-    LocalTwoPlayer,
     Online,
 }
 
 pub fn GameMode.from_u8(v: u8) -> GameMode {
-    if v == 1u8 {
-        GameMode.LocalTwoPlayer
-    } else if v == 2u8 {
+    if v == 1u8 || v == 2u8 {
         GameMode.Online
     } else {
         GameMode.VsCpu
@@ -71,8 +68,7 @@ pub fn GameMode.from_u8(v: u8) -> GameMode {
 pub fn GameMode.to_u8(m: GameMode) -> u8 {
     match m {
         GameMode.VsCpu => 0u8,
-        GameMode.LocalTwoPlayer => 1u8,
-        GameMode.Online => 2u8,
+        GameMode.Online => 1u8,
     }
 }
 
@@ -141,11 +137,9 @@ pub enum ActionKind {
     MoveDown,
     Shoot,
     BuildBarrier,
-    ActivateAbility,
-    CycleAbility,
+    ActivateSlot(u8),
     CancelAbility,
     FnfLane(u8),
-    SelectAbility(u8),
 }
 
 pub fn ActionKind.from_wire(code: u8) -> Option<ActionKind> {
@@ -161,10 +155,6 @@ pub fn ActionKind.from_wire(code: u8) -> Option<ActionKind> {
         Option.Some(ActionKind.Shoot)
     } else if code == 6u8 {
         Option.Some(ActionKind.BuildBarrier)
-    } else if code == 7u8 {
-        Option.Some(ActionKind.ActivateAbility)
-    } else if code == 8u8 {
-        Option.Some(ActionKind.CycleAbility)
     } else if code == 9u8 {
         Option.Some(ActionKind.CancelAbility)
     } else if code == 10u8 {
@@ -176,11 +166,11 @@ pub fn ActionKind.from_wire(code: u8) -> Option<ActionKind> {
     } else if code == 13u8 {
         Option.Some(ActionKind.FnfLane(3u8))
     } else if code == 14u8 {
-        Option.Some(ActionKind.SelectAbility(0u8))
+        Option.Some(ActionKind.ActivateSlot(0u8))
     } else if code == 15u8 {
-        Option.Some(ActionKind.SelectAbility(1u8))
+        Option.Some(ActionKind.ActivateSlot(1u8))
     } else if code == 16u8 {
-        Option.Some(ActionKind.SelectAbility(2u8))
+        Option.Some(ActionKind.ActivateSlot(2u8))
     } else {
         Option.None
     }
@@ -249,12 +239,20 @@ pub struct PlayerState {
     pub score: i64,
     pub hype: i64,
     pub combo: i64,
-    pub selected_ability: u8, // 0, 1, 2
+    pub max_combo: i64,
+    pub combo_score: i64,
+    pub combo_armed: bool,
     pub last_action_beat: i64,
+    pub next_shot_beat: i64,
+    pub next_barrier_beat: i64,
     pub last_grade: TimingGrade,
     pub grade_timer_ms: f64,
     pub hit_flash_ms: f64,
     pub cast_flash_ms: f64,
+    pub shoot_anim_ms: f64,
+    pub shield_anim_ms: f64,
+    pub last_fnf_lane: i64,
+    pub fnf_pose_ms: f64,
     pub reflect_beats: i64,
     pub overclock_shots: i64,
     pub overclock_next_ms: f64,
@@ -271,19 +269,33 @@ pub fn PlayerState.new(id: u8, character: CharacterId) -> PlayerState {
         hp: MAX_HP,
         max_hp: MAX_HP,
         score: 0,
-        hype: 20,
+        hype: 25,
         combo: 0,
-        selected_ability: 0u8,
+        max_combo: 0,
+        combo_score: 0,
+        combo_armed: false,
         last_action_beat: -10,
+        next_shot_beat: -10,
+        next_barrier_beat: -10,
         last_grade: TimingGrade.Perfect,
         grade_timer_ms: 0.0,
         hit_flash_ms: 0.0,
         cast_flash_ms: 0.0,
+        shoot_anim_ms: 0.0,
+        shield_anim_ms: 0.0,
+        last_fnf_lane: -1,
+        fnf_pose_ms: 0.0,
         reflect_beats: 0,
         overclock_shots: 0,
         overclock_next_ms: 0.0,
         fnf: FnfState.inactive(),
     }
+}
+
+pub fn combo_multiplier_pct(combo: i64) -> i64 {
+    if combo <= 0 { return 100 }
+    let bonus = combo * 5
+    if bonus > 100 { 200 } else { 100 + bonus }
 }
 
 @derive(Copy, bind.Pack)
@@ -328,10 +340,10 @@ pub struct Hazard {
 
 @derive(Copy, bind.Pack)
 pub struct GameEvent {
-    pub kind: u8, // coded for compact JSON + FX
+    pub kind: u8,
     pub actor: u8,
     pub x: i64,
-    pub z_x100: i64, // z * 100 for fixed-point precision
+    pub z_x100: i64,
     pub value: i64,
     pub extra: i64,
 }
@@ -354,6 +366,10 @@ pub const EV_REFLECT: u8 = 15u8
 pub const EV_ROUND_WIN: u8 = 16u8
 pub const EV_MATCH_WIN: u8 = 17u8
 pub const EV_MOVE: u8 = 18u8
+pub const EV_COMBO_BREAK: u8 = 19u8
+pub const EV_COMBO_MILESTONE: u8 = 20u8
+pub const EV_COUNTDOWN: u8 = 21u8
+pub const EV_COOLDOWN: u8 = 22u8
 
 pub fn event_kind_code(k: u8) -> str {
     if k == EV_BEAT { "beat" }
@@ -374,6 +390,10 @@ pub fn event_kind_code(k: u8) -> str {
     else if k == EV_ROUND_WIN { "round_win" }
     else if k == EV_MATCH_WIN { "match_win" }
     else if k == EV_MOVE { "move" }
+    else if k == EV_COMBO_BREAK { "combo_break" }
+    else if k == EV_COMBO_MILESTONE { "combo_milestone" }
+    else if k == EV_COUNTDOWN { "countdown" }
+    else if k == EV_COOLDOWN { "cooldown" }
     else { "unknown" }
 }
 

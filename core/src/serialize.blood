@@ -21,7 +21,7 @@ priv fn push_bool(mut b: std.bytes.Bytes, v: bool) {
     if v { b.push_str("true") } else { b.push_str("false") }
 }
 
-priv fn push_player_json(mut b: std.bytes.Bytes, p: PlayerState) {
+priv fn push_player_json(mut b: std.bytes.Bytes, p: PlayerState, cur_beat: i64) {
     b.push_str("{\"id\":")
     b.push_u64(p.id.to_u64())
     b.push_str(",\"character\":\"")
@@ -40,8 +40,18 @@ priv fn push_player_json(mut b: std.bytes.Bytes, p: PlayerState) {
     b.push_i64(p.hype)
     b.push_str(",\"combo\":")
     b.push_i64(p.combo)
-    b.push_str(",\"selectedAbility\":")
-    b.push_u64(p.selected_ability.to_u64())
+    b.push_str(",\"maxCombo\":")
+    b.push_i64(p.max_combo)
+    b.push_str(",\"comboScore\":")
+    b.push_i64(p.combo_score)
+    b.push_str(",\"comboMultPct\":")
+    b.push_i64(combo_multiplier_pct(p.combo))
+    let shot_cd = if p.next_shot_beat > cur_beat { p.next_shot_beat - cur_beat } else { 0 }
+    let bar_cd = if p.next_barrier_beat > cur_beat { p.next_barrier_beat - cur_beat } else { 0 }
+    b.push_str(",\"shotCdBeats\":")
+    b.push_i64(shot_cd)
+    b.push_str(",\"barrierCdBeats\":")
+    b.push_i64(bar_cd)
     b.push_str(",\"lastGrade\":\"")
     b.push_str(p.last_grade.code())
     b.push_str("\",\"gradeTimerMs\":")
@@ -50,6 +60,14 @@ priv fn push_player_json(mut b: std.bytes.Bytes, p: PlayerState) {
     push_f64_2dp(mut b, p.hit_flash_ms)
     b.push_str(",\"castFlashMs\":")
     push_f64_2dp(mut b, p.cast_flash_ms)
+    b.push_str(",\"shootAnimMs\":")
+    push_f64_2dp(mut b, p.shoot_anim_ms)
+    b.push_str(",\"shieldAnimMs\":")
+    push_f64_2dp(mut b, p.shield_anim_ms)
+    b.push_str(",\"lastFnfLane\":")
+    b.push_i64(p.last_fnf_lane)
+    b.push_str(",\"fnfPoseMs\":")
+    push_f64_2dp(mut b, p.fnf_pose_ms)
     b.push_str(",\"reflectBeats\":")
     b.push_i64(p.reflect_beats)
     b.push_str(",\"overclockShots\":")
@@ -85,7 +103,6 @@ priv fn push_player_json(mut b: std.bytes.Bytes, p: PlayerState) {
     b.push_str("]}}")
 }
 
-/// Serializes the full MatchState snapshot to compact JSON bytes for WASM and WebSocket clients.
 pub fn MatchState.write_json(s: MatchState, mut b: std.bytes.Bytes) {
     let period = beat_period_ms(s.bpm)
     let beat_float = s.song_time_ms / period
@@ -108,6 +125,8 @@ pub fn MatchState.write_json(s: MatchState, mut b: std.bytes.Bytes) {
     push_f64_2dp(mut b, beat_phase)
     b.push_str(",\"phaseTimerMs\":")
     push_f64_2dp(mut b, s.phase_timer_ms)
+    b.push_str(",\"countdownStage\":")
+    b.push_i64(s.countdown_stage)
     b.push_str(",\"round\":")
     b.push_i64(s.round)
     b.push_str(",\"winner\":")
@@ -120,7 +139,7 @@ pub fn MatchState.write_json(s: MatchState, mut b: std.bytes.Bytes) {
     b.push_str(",\"players\":[")
     for i in 0u64..s.players.len() {
         if i > 0u64 { b.push_str(",") }
-        push_player_json(mut b, s.players[i])
+        push_player_json(mut b, s.players[i], beat_idx)
     }
     b.push_str("]")
 

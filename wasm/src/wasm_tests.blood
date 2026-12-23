@@ -36,6 +36,6 @@ test "wasm packed state round-trip works" {
     )
     assert slen2 > 0
     let txt = std.text.from_utf8_slice(json_buf.view_of()[0u64..jlen.to_u64()])?
-    assert txt.contains("\"bpm\":128.00")
+    assert txt.contains("\"bpm\":130.00")
     assert txt.contains("\"songTimeMs\":50.00")
 }

@@ -8,7 +8,7 @@ pub fn beat_period_ms(bpm: f64) -> f64 {
 @derive(Copy)
 pub struct BeatEval {
     pub nearest_beat: i64,
-    pub offset_ms: f64,     // signed: negative = early, positive = late
+    pub offset_ms: f64,
     pub abs_error_ms: f64,
     pub grade: TimingGrade,
 }
@@ -74,11 +74,21 @@ pub fn barrier_hp_for_grade(grade: TimingGrade) -> i64 {
 
 pub fn hype_gain_for_grade(grade: TimingGrade) -> i64 {
     match grade {
-        TimingGrade.Perfect => 14,
-        TimingGrade.Great => 9,
-        TimingGrade.Good => 5,
+        TimingGrade.Perfect => 15,
+        TimingGrade.Great => 10,
+        TimingGrade.Good => 6,
         TimingGrade.Miss => 0,
     }
+}
+
+pub fn score_points_for_grade(grade: TimingGrade, combo: i64) -> i64 {
+    let base = match grade {
+        TimingGrade.Perfect => 150,
+        TimingGrade.Great => 100,
+        TimingGrade.Good => 60,
+        TimingGrade.Miss => 0,
+    }
+    (base * combo_multiplier_pct(combo)) / 100
 }
 
 pub fn evaluate_fnf_error(err_ms: f64) -> TimingGrade {
@@ -94,8 +104,8 @@ pub fn evaluate_fnf_error(err_ms: f64) -> TimingGrade {
     }
 }
 
-/// Generates a character-flavored, musical FNF mini-song note sequence quantized to the live song's beat grid.
-/// Returns a Vec<FnfNote> starting 1.5 beats after `song_time_ms` so the player has clear sight-read lead-in.
+/// Generates a character-flavored FNF note chart quantized to the live song beat grid,
+/// with ~1 full beat of lead-in between activating the ability and the first arrow landing!
 pub fn build_fnf_chart(
     character: CharacterId,
     slot: u8,
@@ -104,96 +114,92 @@ pub fn build_fnf_chart(
     track_id: u8,
 ) -> FnfState {
     let period = beat_period_ms(bpm)
-    let half = period * 0.5
-    // Snap start to the next whole beat + 1.0 beat sight-read lead-in
-    let cur_beat = floor_i64(song_time_ms / period)
-    let first_note_beat = cur_beat + 2
-    let first_note_ms = first_note_beat.to_f64() * period
+    // On hyper-fast 176 BPM tracks, pace FNF notes on whole beats so solos stay groovy & humanly hittable
+    let unit = if bpm >= 160.0 { period * 2.0 } else { period }
+    let half = unit * 0.5
+    let eval = evaluate_beat(song_time_ms, bpm)
+    let lead_beats: i64 = if bpm >= 160.0 { 2 } else { 1 }
+    let cand1_ms = (eval.nearest_beat + lead_beats).to_f64() * period
+    let first_note_ms = if (cand1_ms - song_time_ms) >= (period * 0.78) {
+        cand1_ms
+    } else {
+        (eval.nearest_beat + lead_beats + 1).to_f64() * period
+    }
 
     let notes = Vec.new<FnfNote>()
-    // Subtle track rotation so each track feels fresh while staying musical
     let rot: u8 = track_id % 4u8
 
     match character {
         CharacterId.Vex => {
             if slot == 0u8 {
-                // 4-note crisp synth-sniper arpeggio (0, 0.5, 1.0, 2.0 beats)
                 notes.push(FnfNote { lane: (0u8 + rot) % 4u8, target_ms: first_note_ms, scale_degree: 0, status: NoteStatus.Pending })
                 notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms + half, scale_degree: 2, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + period, scale_degree: 4, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (1u8 + rot) % 4u8, target_ms: first_note_ms + period * 2.0, scale_degree: 7, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + unit, scale_degree: 4, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (1u8 + rot) % 4u8, target_ms: first_note_ms + unit * 2.0, scale_degree: 7, status: NoteStatus.Pending })
             } else if slot == 1u8 {
-                // 6-note syncopated railgun charge
                 notes.push(FnfNote { lane: (0u8 + rot) % 4u8, target_ms: first_note_ms, scale_degree: 0, status: NoteStatus.Pending })
                 notes.push(FnfNote { lane: (1u8 + rot) % 4u8, target_ms: first_note_ms + half, scale_degree: 2, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms + period, scale_degree: 3, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + period * 1.5, scale_degree: 4, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms + period * 2.0, scale_degree: 6, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + period * 3.0, scale_degree: 7, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms + unit, scale_degree: 3, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + unit * 1.5, scale_degree: 4, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms + unit * 2.0, scale_degree: 6, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + unit * 3.0, scale_degree: 7, status: NoteStatus.Pending })
             } else {
-                // 8-note Overclock shred solo across 4 beats
                 notes.push(FnfNote { lane: (0u8 + rot) % 4u8, target_ms: first_note_ms, scale_degree: 0, status: NoteStatus.Pending })
                 notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms + half, scale_degree: 2, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (1u8 + rot) % 4u8, target_ms: first_note_ms + period, scale_degree: 4, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + period * 1.5, scale_degree: 5, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms + period * 2.0, scale_degree: 4, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (0u8 + rot) % 4u8, target_ms: first_note_ms + period * 2.5, scale_degree: 6, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (1u8 + rot) % 4u8, target_ms: first_note_ms + period * 3.0, scale_degree: 7, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + period * 3.5, scale_degree: 9, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (1u8 + rot) % 4u8, target_ms: first_note_ms + unit, scale_degree: 4, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + unit * 1.5, scale_degree: 5, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms + unit * 2.0, scale_degree: 4, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (0u8 + rot) % 4u8, target_ms: first_note_ms + unit * 2.5, scale_degree: 6, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (1u8 + rot) % 4u8, target_ms: first_note_ms + unit * 3.0, scale_degree: 7, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + unit * 3.5, scale_degree: 9, status: NoteStatus.Pending })
             }
         }
         CharacterId.Bastion => {
             if slot == 0u8 {
-                // 4-note heavy bass downbeat stomp
                 notes.push(FnfNote { lane: 1u8, target_ms: first_note_ms, scale_degree: 0, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: 0u8, target_ms: first_note_ms + period * 0.5, scale_degree: 0, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: 3u8, target_ms: first_note_ms + period, scale_degree: 3, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: 2u8, target_ms: first_note_ms + period * 2.0, scale_degree: 4, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: 0u8, target_ms: first_note_ms + half, scale_degree: 0, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: 3u8, target_ms: first_note_ms + unit, scale_degree: 3, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: 2u8, target_ms: first_note_ms + unit * 2.0, scale_degree: 4, status: NoteStatus.Pending })
             } else if slot == 1u8 {
-                // 6-note Seismic Bass drop groove
                 notes.push(FnfNote { lane: 1u8, target_ms: first_note_ms, scale_degree: 0, status: NoteStatus.Pending })
                 notes.push(FnfNote { lane: 1u8, target_ms: first_note_ms + half, scale_degree: 0, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: 0u8, target_ms: first_note_ms + period, scale_degree: 2, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: 3u8, target_ms: first_note_ms + period * 1.5, scale_degree: 3, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: 2u8, target_ms: first_note_ms + period * 2.5, scale_degree: 4, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: 1u8, target_ms: first_note_ms + period * 3.0, scale_degree: 7, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: 0u8, target_ms: first_note_ms + unit, scale_degree: 2, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: 3u8, target_ms: first_note_ms + unit * 1.5, scale_degree: 3, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: 2u8, target_ms: first_note_ms + unit * 2.5, scale_degree: 4, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: 1u8, target_ms: first_note_ms + unit * 3.0, scale_degree: 7, status: NoteStatus.Pending })
             } else {
-                // 8-note Fortress Reflect heavy anthem
                 notes.push(FnfNote { lane: 1u8, target_ms: first_note_ms, scale_degree: 0, status: NoteStatus.Pending })
                 notes.push(FnfNote { lane: 2u8, target_ms: first_note_ms + half, scale_degree: 4, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: 0u8, target_ms: first_note_ms + period, scale_degree: 2, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: 3u8, target_ms: first_note_ms + period * 1.5, scale_degree: 4, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: 1u8, target_ms: first_note_ms + period * 2.0, scale_degree: 5, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: 3u8, target_ms: first_note_ms + period * 2.5, scale_degree: 4, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: 0u8, target_ms: first_note_ms + period * 3.0, scale_degree: 6, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: 2u8, target_ms: first_note_ms + period * 3.5, scale_degree: 7, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: 0u8, target_ms: first_note_ms + unit, scale_degree: 2, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: 3u8, target_ms: first_note_ms + unit * 1.5, scale_degree: 4, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: 1u8, target_ms: first_note_ms + unit * 2.0, scale_degree: 5, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: 3u8, target_ms: first_note_ms + unit * 2.5, scale_degree: 4, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: 0u8, target_ms: first_note_ms + unit * 3.0, scale_degree: 6, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: 2u8, target_ms: first_note_ms + unit * 3.5, scale_degree: 7, status: NoteStatus.Pending })
             }
         }
         CharacterId.Lyra => {
             if slot == 0u8 {
-                // 4-note weaving vocal phrase
                 notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms, scale_degree: 4, status: NoteStatus.Pending })
                 notes.push(FnfNote { lane: (0u8 + rot) % 4u8, target_ms: first_note_ms + half, scale_degree: 5, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + period, scale_degree: 7, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (1u8 + rot) % 4u8, target_ms: first_note_ms + period * 1.5, scale_degree: 4, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + unit, scale_degree: 7, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (1u8 + rot) % 4u8, target_ms: first_note_ms + unit * 1.5, scale_degree: 4, status: NoteStatus.Pending })
             } else if slot == 1u8 {
-                // 6-note glitch vocal melody
                 notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms, scale_degree: 4, status: NoteStatus.Pending })
                 notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + half, scale_degree: 6, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (1u8 + rot) % 4u8, target_ms: first_note_ms + period, scale_degree: 4, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (0u8 + rot) % 4u8, target_ms: first_note_ms + period * 1.5, scale_degree: 2, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + period * 2.0, scale_degree: 5, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms + period * 2.5, scale_degree: 7, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (1u8 + rot) % 4u8, target_ms: first_note_ms + unit, scale_degree: 4, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (0u8 + rot) % 4u8, target_ms: first_note_ms + unit * 1.5, scale_degree: 2, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + unit * 2.0, scale_degree: 5, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms + unit * 2.5, scale_degree: 7, status: NoteStatus.Pending })
             } else {
-                // 8-note Symphony Nova vocal climax
                 notes.push(FnfNote { lane: (0u8 + rot) % 4u8, target_ms: first_note_ms, scale_degree: 2, status: NoteStatus.Pending })
                 notes.push(FnfNote { lane: (1u8 + rot) % 4u8, target_ms: first_note_ms + half, scale_degree: 4, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms + period, scale_degree: 5, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + period * 1.5, scale_degree: 7, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms + period * 2.0, scale_degree: 9, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (1u8 + rot) % 4u8, target_ms: first_note_ms + period * 2.5, scale_degree: 7, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + period * 3.0, scale_degree: 6, status: NoteStatus.Pending })
-                notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms + period * 3.5, scale_degree: 9, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms + unit, scale_degree: 5, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + unit * 1.5, scale_degree: 7, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms + unit * 2.0, scale_degree: 9, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (1u8 + rot) % 4u8, target_ms: first_note_ms + unit * 2.5, scale_degree: 7, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (3u8 + rot) % 4u8, target_ms: first_note_ms + unit * 3.0, scale_degree: 6, status: NoteStatus.Pending })
+                notes.push(FnfNote { lane: (2u8 + rot) % 4u8, target_ms: first_note_ms + unit * 3.5, scale_degree: 9, status: NoteStatus.Pending })
             }
         }
     }
