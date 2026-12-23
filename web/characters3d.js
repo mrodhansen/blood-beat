@@ -1,402 +1,253 @@
 import * as THREE from './vendor/three.module.min.js';
+import { makeModel } from './fighter-models.js';
 
-// Real articulated 3D cyber-fighter models (NO 2D sprites!) for VEX, BASTION, and LYRA.
-// Each character returns { root, parts, animate(dt, ctx) } with full 3D combat & FNF dance animations.
+const { sin, cos, PI } = Math;
+const { clamp, damp } = THREE.MathUtils;
+const down = new THREE.Vector3(0, -1, 0);
+const axis = new THREE.Vector3(),
+  bend = new THREE.Vector3(),
+  reach = new THREE.Vector3();
+const rotation = new THREE.Quaternion();
+const angles = new THREE.Euler(0, 0, 0, 'YXZ');
 
-function matGlow(color, intensity = 1.6) {
-  return new THREE.MeshStandardMaterial({
-    color,
-    emissive: color,
-    emissiveIntensity: intensity,
-    roughness: 0.2,
-    metalness: 0.3,
-  });
+// Two-link inverse kinematics. The pole specifies the knee / elbow side of
+// the bend. Target, pole and final orientation all live in the parent's frame.
+function poseLimb(upper, lower, end, goal, pole, orientation) {
+  const a = -lower.position.y,
+    b = -end.position.y;
+  axis.subVectors(goal, upper.position);
+  const d = clamp(axis.length(), Math.abs(a - b) + 0.001, a + b - 0.0001);
+  axis.normalize();
+  const length = (a * a - b * b + d * d) / (2 * d);
+  bend.copy(pole).addScaledVector(axis, -pole.dot(axis)).normalize();
+  reach
+    .copy(axis)
+    .multiplyScalar(length)
+    .addScaledVector(bend, Math.sqrt(Math.max(0, a * a - length * length)));
+  bend.copy(axis).multiplyScalar(d).sub(reach).normalize();
+  upper.quaternion.setFromUnitVectors(down, reach.normalize());
+  rotation.setFromUnitVectors(down, bend);
+  lower.quaternion.copy(upper.quaternion).invert().multiply(rotation);
+  end.quaternion.copy(rotation).invert().multiply(orientation);
 }
 
-function matArmor(color, metalness = 0.65, roughness = 0.3) {
-  return new THREE.MeshStandardMaterial({
-    color,
-    metalness,
-    roughness,
-  });
-}
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const Q = (x, y, z) => new THREE.Quaternion().setFromEuler(angles.set(x, y, z));
+const dir = [-1, 1];
+const unit = (x) => clamp(x, 0, 1);
+const weight = (ms, time) => Math.sin(unit((ms || 0) / time) * PI * 0.67);
 
-function buildVexRig() {
-  const root = new THREE.Group();
-  const body = new THREE.Group();
-  root.add(body);
-
-  const dark = matArmor('#151728', 0.72, 0.28);
-  const jacket = matArmor('#1f233d', 0.45, 0.42);
-  const cyan = matGlow('#00f0ff', 1.8);
-  const magenta = matGlow('#ff2a9d', 1.7);
-  const white = matArmor('#dfe8ff', 0.35, 0.35);
-
-  // Legs + hover-sneakers
-  const leftLeg = new THREE.Group();
-  leftLeg.position.set(-0.22, 0.72, 0);
-  const rightLeg = new THREE.Group();
-  rightLeg.position.set(0.22, 0.72, 0);
-  const thighGeo = new THREE.CapsuleGeometry(0.11, 0.36, 5, 8);
-  const bootGeo = new THREE.BoxGeometry(0.22, 0.2, 0.34);
-  const soleGeo = new THREE.BoxGeometry(0.24, 0.06, 0.36);
-
-  for (const leg of [leftLeg, rightLeg]) {
-    const thigh = new THREE.Mesh(thighGeo, dark);
-    thigh.position.y = -0.25;
-    const boot = new THREE.Mesh(bootGeo, white);
-    boot.position.set(0, -0.58, 0.04);
-    const sole = new THREE.Mesh(soleGeo, cyan);
-    sole.position.set(0, -0.68, 0.04);
-    leg.add(thigh, boot, sole);
-  }
-  body.add(leftLeg, rightLeg);
-
-  // Sleek cyber-jacket torso
-  const torso = new THREE.Group();
-  torso.position.y = 1.05;
-  const chest = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.66, 0.36), jacket);
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.055, 8, 16), magenta);
-  collar.rotation.x = Math.PI / 2;
-  collar.position.y = 0.31;
-  const spine = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.56, 0.08), cyan);
-  spine.position.set(0, 0.02, -0.2);
-  torso.add(chest, collar, spine);
-  body.add(torso);
-
-  // Head + glowing cyan visor + spiky neon hair crest
-  const head = new THREE.Group();
-  head.position.set(0, 0.52, 0);
-  const skull = new THREE.Mesh(new THREE.IcosahedronGeometry(0.24, 1), dark);
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.13, 0.22), cyan);
-  visor.position.set(0, 0.02, 0.15);
-  const crest = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.38, 5), white);
-  crest.position.set(0, 0.26, -0.04);
-  crest.rotation.x = -0.35;
-  const streak = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.28, 0.14), magenta);
-  streak.position.set(0.09, 0.22, 0.02);
-  streak.rotation.z = -0.3;
-  head.add(skull, visor, crest, streak);
-  torso.add(head);
-
-  // Left arm (holo-keytar emitter) & Right arm (twin-barrel synth rail-carbine)
-  const leftArm = new THREE.Group();
-  leftArm.position.set(-0.42, 0.2, 0);
-  const armGeo = new THREE.CapsuleGeometry(0.085, 0.36, 5, 8);
-  const lMesh = new THREE.Mesh(armGeo, jacket);
-  lMesh.position.y = -0.2;
-  const lCuff = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.1, 10), magenta);
-  lCuff.position.y = -0.4;
-  leftArm.add(lMesh, lCuff);
-
-  const rightArm = new THREE.Group();
-  rightArm.position.set(0.42, 0.2, 0);
-  const rMesh = new THREE.Mesh(armGeo, jacket);
-  rMesh.position.y = -0.2;
-  const gun = new THREE.Group();
-  gun.position.set(0, -0.34, 0.32);
-  const gunBody = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.2, 0.72), white);
-  const barrel1 = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.85, 8), cyan);
-  barrel1.rotation.x = Math.PI / 2;
-  barrel1.position.set(-0.04, 0.04, 0.22);
-  const barrel2 = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.85, 8), cyan);
-  barrel2.rotation.x = Math.PI / 2;
-  barrel2.position.set(0.04, 0.04, 0.22);
-  const mag = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.22, 0.12), magenta);
-  mag.position.set(0, -0.14, -0.05);
-  gun.add(gunBody, barrel1, barrel2, mag);
-  rightArm.add(rMesh, gun);
-
-  // Floating holographic keytar shown when channeling FNF solo
-  const keytar = new THREE.Group();
-  keytar.position.set(0, -0.05, 0.5);
-  const kBody = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.22, 0.08), cyan);
-  const kKeys = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.09, 0.1), magenta);
-  kKeys.position.y = -0.06;
-  keytar.add(kBody, kKeys);
-  keytar.rotation.z = 0.25;
-  keytar.visible = false;
-  torso.add(leftArm, rightArm, keytar);
-
-  return { root, parts: { body, torso, head, leftArm, rightArm, leftLeg, rightLeg, weapon: gun, castProp: keytar, accents: [cyan, magenta] } };
-}
-
-function buildBastionRig() {
-  const root = new THREE.Group();
-  const body = new THREE.Group();
-  root.add(body);
-
-  const obsidian = matArmor('#141620', 0.82, 0.28);
-  const crimson = matArmor('#b51c2e', 0.6, 0.35);
-  const gold = matGlow('#ffb703', 1.35);
-  const core = matGlow('#ffd166', 2.0);
-  const redGlow = matGlow('#ff3b30', 1.8);
-
-  // Heavy mech legs
-  const leftLeg = new THREE.Group();
-  leftLeg.position.set(-0.32, 0.78, 0);
-  const rightLeg = new THREE.Group();
-  rightLeg.position.set(0.32, 0.78, 0);
-  for (const leg of [leftLeg, rightLeg]) {
-    const upper = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.42, 0.3), obsidian);
-    upper.position.y = -0.22;
-    const shin = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.4, 0.38), obsidian);
-    shin.position.set(0, -0.58, 0.04);
-    const trim = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.32, 0.4), gold);
-    trim.position.set(0, -0.56, 0.05);
-    leg.add(upper, shin, trim);
-  }
-  body.add(leftLeg, rightLeg);
-
-  // Massive armored torso with glowing chest subwoofer
-  const torso = new THREE.Group();
-  torso.position.y = 1.2;
-  const chest = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.82, 0.56), obsidian);
-  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.32, 0.28, 8), crimson);
-  waist.position.y = -0.46;
-  const subRing = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.06, 10, 20), gold);
-  subRing.position.set(0, 0.05, 0.3);
-  const subCone = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.08, 0.08, 16), core);
-  subCone.rotation.x = Math.PI / 2;
-  subCone.position.set(0, 0.05, 0.28);
-  torso.add(chest, waist, subRing, subCone);
-  body.add(torso);
-
-  // Armored helmet + glowing crimson visor + golden DJ headphones
-  const head = new THREE.Group();
-  head.position.set(0, 0.58, 0);
-  const helm = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.36, 0.38), obsidian);
-  const brow = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.1, 0.14), gold);
-  brow.position.set(0, 0.14, 0.16);
-  const eyeVisor = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.08, 0.08), redGlow);
-  eyeVisor.position.set(0, 0.04, 0.19);
-  const earL = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.08, 12), gold);
-  earL.rotation.z = Math.PI / 2;
-  earL.position.set(-0.23, 0.02, 0);
-  const earR = earL.clone();
-  earR.position.x = 0.23;
-  head.add(helm, brow, eyeVisor, earL, earR);
-  torso.add(head);
-
-  // Oversized pauldron shoulders + twin BASS SUBWOOFER GAUNTLETS
-  const leftArm = new THREE.Group();
-  leftArm.position.set(-0.68, 0.28, 0);
-  const rightArm = new THREE.Group();
-  rightArm.position.set(0.68, 0.28, 0);
-  for (const [arm, side] of [[leftArm, -1], [rightArm, 1]]) {
-    const pauldron = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.34, 0.44), gold);
-    pauldron.position.y = 0.08;
-    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.2, 0.58, 12), obsidian);
-    forearm.position.set(0, -0.34, 0.14);
-    forearm.rotation.x = 0.35;
-    const speaker = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.045, 8, 16), core);
-    speaker.rotation.y = side * (Math.PI / 2);
-    speaker.position.set(side * 0.24, -0.36, 0.16);
-    arm.add(pauldron, forearm, speaker);
-  }
-
-  // Airborne shockwave equalizer ring shown during FNF solo
-  const castRing = new THREE.Mesh(new THREE.TorusGeometry(0.82, 0.06, 10, 24), core);
-  castRing.position.set(0, 0.08, 0.62);
-  castRing.visible = false;
-  torso.add(leftArm, rightArm, castRing);
-
-  return { root, parts: { body, torso, head, leftArm, rightArm, leftLeg, rightLeg, weapon: subCone, castProp: castRing, accents: [gold, core, redGlow] } };
-}
-
-function buildLyraRig() {
-  const root = new THREE.Group();
-  const body = new THREE.Group();
-  root.add(body);
-
-  const suit = matArmor('#1b1430', 0.5, 0.35);
-  const violet = matGlow('#b54cff', 1.7);
-  const emerald = matGlow('#00f5a0', 1.85);
-  const chrome = matArmor('#d6ccff', 0.8, 0.2);
-
-  // Floating cyber boots (levitates smoothly above the beat ring!)
-  const leftLeg = new THREE.Group();
-  leftLeg.position.set(-0.18, 0.82, 0);
-  const rightLeg = new THREE.Group();
-  rightLeg.position.set(0.18, 0.82, 0);
-  for (const leg of [leftLeg, rightLeg]) {
-    const legMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.4, 5, 8), violet);
-    legMesh.position.y = -0.25;
-    const heel = new THREE.Mesh(new THREE.OctahedronGeometry(0.11), emerald);
-    heel.position.y = -0.56;
-    leg.add(legMesh, heel);
-  }
-  body.add(leftLeg, rightLeg);
-
-  // Sleek aerodynamic vocalist torso + floating geometric skirt shards
-  const torso = new THREE.Group();
-  torso.position.y = 1.18;
-  const coreBody = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.18, 0.58, 10), suit);
-  const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.065, 8, 16), emerald);
-  scarf.rotation.x = Math.PI / 2;
-  scarf.position.y = 0.26;
-
-  // Articulated flowing glitch-ribbon trail behind Lyra
-  const ribbon1 = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.56, 0.05), emerald);
-  ribbon1.position.set(-0.24, 0.08, -0.28);
-  ribbon1.rotation.set(0.5, 0.2, 0.35);
-  const ribbon2 = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.66, 0.05), violet);
-  ribbon2.position.set(0.24, 0.02, -0.32);
-  ribbon2.rotation.set(0.65, -0.2, -0.3);
-  torso.add(coreBody, scarf, ribbon1, ribbon2);
-  body.add(torso);
-
-  // Head + glowing emerald headphones + levitating halo ring
-  const head = new THREE.Group();
-  head.position.set(0, 0.5, 0);
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.21, 14, 12), suit);
-  const hair = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.46, 7), violet);
-  hair.position.set(0, 0.18, -0.22);
-  hair.rotation.x = -0.95;
-  const phoneL = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), emerald);
-  phoneL.position.set(-0.22, 0.02, 0);
-  const phoneR = phoneL.clone();
-  phoneR.position.x = 0.22;
-  const halo = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.028, 8, 24), emerald);
-  halo.rotation.x = Math.PI / 2;
-  halo.position.y = 0.3;
-  head.add(skull, hair, phoneL, phoneR, halo);
-  torso.add(head);
-
-  const leftArm = new THREE.Group();
-  leftArm.position.set(-0.34, 0.18, 0);
-  const rightArm = new THREE.Group();
-  rightArm.position.set(0.34, 0.18, 0);
-  for (const arm of [leftArm, rightArm]) {
-    const m = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.34, 5, 8), suit);
-    m.position.y = -0.18;
-    const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.09), emerald);
-    orb.position.y = -0.4;
-    arm.add(m, orb);
-  }
-
-  // Floating crystalline mic & orbiting waveform rings during FNF solo
-  const mic = new THREE.Group();
-  mic.position.set(0, 0.34, 0.48);
-  const micHead = new THREE.Mesh(new THREE.OctahedronGeometry(0.14), emerald);
-  const micStem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.02, 0.3, 8), chrome);
-  micStem.position.y = -0.2;
-  const waveRing = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.03, 8, 24), violet);
-  mic.add(micHead, micStem, waveRing);
-  mic.visible = false;
-  torso.add(leftArm, rightArm, mic);
-
-  return { root, parts: { body, torso, head, leftArm, rightArm, leftLeg, rightLeg, weapon: halo, castProp: mic, ribbons: [ribbon1, ribbon2], accents: [violet, emerald] } };
-}
-
-export function createCharacter3D(characterCode, side) {
-  const rig =
-    characterCode === 'bastion'
-      ? buildBastionRig()
-      : characterCode === 'lyra'
-      ? buildLyraRig()
-      : buildVexRig();
-
-  // Face opponent across the 5x5 + 5x5 arena!
-  // P1 is on +Z looking toward -Z (rotation.y = Math.PI). P2 is on -Z looking toward +Z (rotation.y = 0).
-  const baseYaw = side === 0 ? Math.PI : 0;
-  rig.root.rotation.y = baseYaw;
-
-  return {
-    code: characterCode,
-    root: rig.root,
-    parts: rig.parts,
-    baseYaw,
-    update(dtSec, ctx) {
-      const { pulse, tSec, player, moveVelX, moveVelZ } = ctx;
-      const p = rig.parts;
-      const isCasting = !!(player.fnf?.active || player.castFlashMs > 0);
-      const isHit = player.hitFlashMs > 0;
-      const shootFrac = Math.min(1, (player.shootAnimMs || 0) / 260);
-      const shieldFrac = Math.min(1, (player.shieldAnimMs || 0) / 280);
-      const fnfPoseFrac = Math.min(1, (player.fnfPoseMs || 0) / 320);
-
-      // Rhythmic BPM bounce + Lyra levitation
-      const hover = characterCode === 'lyra' ? 0.24 + Math.sin(tSec * 4.5) * 0.1 : 0;
-      p.body.position.y = hover + pulse * 0.14;
-      const squash = 1 - pulse * 0.08;
-      p.body.scale.set(1 + pulse * 0.06, squash, 1 + pulse * 0.06);
-
-      // Dynamic movement lean + FNF 4-direction dance/shred pose!
-      let targetTiltZ = -moveVelX * 0.06;
-      let targetTiltX = moveVelZ * 0.05;
-      let targetYawOff = 0;
-
-      if (fnfPoseFrac > 0.01) {
-        const lane = player.lastFnfLane;
-        if (lane === 0) {
-          targetTiltZ = 0.34 * fnfPoseFrac;
-          targetYawOff = 0.38 * fnfPoseFrac;
-        } else if (lane === 3) {
-          targetTiltZ = -0.34 * fnfPoseFrac;
-          targetYawOff = -0.38 * fnfPoseFrac;
-        } else if (lane === 1) {
-          p.body.position.y -= 0.22 * fnfPoseFrac;
-          targetTiltX = 0.28 * fnfPoseFrac;
-        } else if (lane === 2) {
-          p.body.position.y += 0.26 * fnfPoseFrac;
-          targetTiltX = -0.25 * fnfPoseFrac;
-        }
+// Translucent skin just inside the modeled EQ rim. Strike rings are local to
+// the drum so its tilt and the fighter's upper-body motions stay in sync.
+function bassDrum(parent) {
+  const wave = { value: 0 };
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { wave },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    forceSinglePass: true,
+    vertexShader: `
+      varying vec2 at;
+      void main(){at=(uv-.5)*2.;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}
+    `,
+    fragmentShader: `
+      varying vec2 at;
+      uniform float wave;
+      void main(){
+        float r=length(at);
+        if (r>1.) discard;
+        float radial=abs(r-fract(wave));
+        float sweep=exp(-19.*radial);
+        float hub=exp(-20.*abs(r-.28));
+        float ring=1.-smoothstep(.018,.04,abs(r-.75));
+        vec3 c=vec3(.064,.019,.047) + vec3(1.,.154,.002)*(.1+1.52*sweep+.36*ring);
+        c+=vec3(2.,1.16,.22) * (hub+smoothstep(.89,1.,r));
+        gl_FragColor=vec4(c,.89);
       }
+    `,
+  });
+  parent.add(new THREE.Mesh(new THREE.PlaneGeometry(0.906, 0.906), mat));
+  return wave;
+}
 
-      if (isHit) {
-        targetTiltX = -0.4;
-      }
+export function createCharacter3D(code, slot) {
+  const { root, bones: b, light } = makeModel(code);
+  const vex = code === 'vex',
+    heavy = code === 'bastion',
+    lyra = code === 'lyra';
+  const strike = heavy ? bassDrum(b.Drum) : null;
+  const facing = slot ? 1 : -1;
+  const rest = heavy ? 0.92 : 0.94;
+  const ankleHeight = heavy ? 0.16 : 0.14;
+  const castOrigin = b.Performance.position.clone();
+  let lean = 0,
+    stride = 0,
+    turn = 0,
+    cast = 0,
+    recoil = 0;
+  let step = 0,
+    slam = 0;
+  const baseYaw = slot === 0 ? PI : 0;
 
-      p.torso.rotation.z += (targetTiltZ - p.torso.rotation.z) * Math.min(1, dtSec * 16);
-      p.torso.rotation.x += (targetTiltX - p.torso.rotation.x) * Math.min(1, dtSec * 16);
-      rig.root.rotation.y += (baseYaw + targetYawOff - rig.root.rotation.y) * Math.min(1, dtSec * 14);
+  function reset() {
+    lean = stride = turn = cast = recoil = step = slam = 0;
+  }
 
-      // Head nod to the beat
-      p.head.rotation.x = pulse * 0.22;
+  function update(dt, ctx) {
+    const { pulse, tSec: t, player: p, moveVelX = 0, moveVelZ = 0, guard = 0, near, lobby = false } = ctx;
+    const beat = ctx.beat * PI * 2;
+    const sway = sin(beat * 0.5),
+      lift = 1 - cos(beat);
+    const combo = unit((p.combo || 0) / 12);
+    const solo = !!p.fnf?.active;
+    const lane = p.lastFnfLane;
+    const pose = weight(p.fnfPoseMs, 320);
+    const side = (lane === 0 ? -1 : lane === 3 ? 1 : 0) * pose;
+    const up = lane === 2 ? pose : 0,
+      crouch = lane === 1 ? pose : 0;
+    const hit = weight(p.hitFlashMs, 280);
+    const fire = solo ? 0 : weight(p.castFlashMs, 650);
+    const speed = clamp(facing * moveVelX * 0.055, -1, 1);
+    lean = damp(lean, speed, 19, dt);
+    stride = damp(stride, clamp(facing * moveVelZ * 0.06, -1, 1), 19, dt);
+    step = Math.max(step - dt * 5.8, Math.abs(speed), Math.abs(stride));
+    recoil = damp(recoil, Math.max(weight(p.shootAnimMs, 260), fire), 30, dt);
+    slam = damp(slam, weight(p.shieldAnimMs, 280), 24, dt);
+    cast = damp(cast, solo ? 1 : 0, 17, dt);
+    turn = damp(turn, near && solo ? 1 : 0, 12, dt);
 
-      // Arm animations: Shoot recoil, Shield slam, or FNF hype pose!
-      if (isCasting) {
-        p.leftArm.rotation.x = -0.85 - pulse * 0.4;
-        p.rightArm.rotation.x = -0.95 + pulse * 0.3;
-        p.leftArm.rotation.z = 0.4;
-        p.rightArm.rotation.z = -0.4;
-      } else if (shootFrac > 0.01) {
-        p.rightArm.rotation.x = -1.45 - shootFrac * 0.35;
-        p.leftArm.rotation.x = -0.5;
-        p.leftArm.rotation.z = 0.15;
-        p.rightArm.rotation.z = 0;
-      } else if (shieldFrac > 0.01) {
-        p.leftArm.rotation.x = -1.35 * shieldFrac;
-        p.rightArm.rotation.x = -1.35 * shieldFrac;
-        p.leftArm.rotation.z = -0.35 * shieldFrac;
-        p.rightArm.rotation.z = 0.35 * shieldFrac;
+    const levitation = lyra && !lobby ? 0.19 + lift * 0.046 + sin(t * 2.7) * 0.026 : 0;
+    const hop = 0.19 * up + 0.18 * sin(turn * PI) + step * 0.071;
+    root.position.set(0.301 * guard, levitation + hop, -0.18 * hit * facing);
+    root.rotation.y = lobby ? ctx.angle : baseYaw + turn * PI - facing * guard * 0.33 * (1 - cast);
+    const dip = (0.052 * pulse + 0.02 * cos(beat) + 0.12 * crouch + 0.087 * slam) * (heavy ? 0.8 : 1);
+    const stance = (heavy ? 0.452 : lyra ? 0.216 : 0.362) - 0.059 * Math.abs(guard);
+    b.Pelvis.position.set(
+      0.032 * sway + 0.076 * side + lean * 0.048 + 0.086 * guard * facing * cos(turn * PI),
+      rest - (lyra ? 0.046 : 0.104) - dip,
+      0,
+    );
+    for (const s of dir) {
+      const k = s > 0 ? 'L' : 'R';
+      const plie = lyra && s < 0 ? 0.24 + 0.051 * sway : 0;
+      const target = V(
+        s * stance - lean * 0.13,
+        ankleHeight + plie + (s * lean > 0 ? step * 0.174 : 0),
+        (lyra ? 0.09 : 0.153) * s - 0.204 * stride - plie,
+      ).sub(b.Pelvis.position);
+      poseLimb(
+        b['Hip' + k],
+        b['Knee' + k],
+        b['Foot' + k],
+        target,
+        V(s * 0.57, 0, 1),
+        Q(0.11 * step + (lyra ? 0.37 + plie : 0), s * 0.29, 0),
+      );
+    }
+
+    const groove = 0.026 * sway + 0.052 * cast * sin(beat);
+    const yaw =
+      (vex ? (near ? -0.12 : -0.38) : heavy ? 0.255 : -0.31) * (1 - cast) + 0.42 * side + 0.14 * lean;
+    b.Torso.rotation.set(
+      0.113 + 0.21 * stride - 0.42 * hit - 0.2 * recoil + 0.4 * slam + 0.34 * crouch - 0.26 * up,
+      yaw + groove + 0.17 * recoil,
+      -lean * 0.33 - 0.32 * side + groove,
+      'YXZ',
+    );
+    b.Head.rotation.set(
+      0.115 * pulse - 0.076 - 0.09 * hit - 0.18 * up,
+      -yaw * 0.82 + 0.11 * side,
+      -0.046 * sway - 0.12 * side,
+    );
+    if (lobby) {
+      b.Head.rotation.y += (slot ? -1 : 1) * (vex ? 0.147 : heavy ? 0.118 : 0.06);
+      b.Head.rotation.x -= 0.052 + 0.15 * ctx.outcome;
+      if (ctx.outcome < 0) b.Torso.rotation.x += 0.095;
+    }
+    b.Hair.rotation.x = -0.057 * pulse + 0.05 * stride;
+
+    b.Performance.visible = cast > 0.13;
+    b.Performance.position.copy(castOrigin);
+    if (b.Performance.visible) {
+      if (heavy) {
+        strike.value = ctx.beat * 2;
+        b.Drum.position.z = 0.587;
+        b.Drum.rotation.set(-1.04 - 0.25 * crouch, 0, t * 1.16);
+        b.Drum.scale.setScalar(1.09 + pulse * 0.045);
+        b.Performance.position.y = 0.187 + 0.027 * cos(beat);
       } else {
-        const sway = Math.sin(tSec * 6.0) * 0.12;
-        p.leftArm.rotation.x = -0.25 + sway;
-        p.rightArm.rotation.x = characterCode === 'vex' ? -0.95 : -0.35 - sway;
-        p.leftArm.rotation.z = 0.12;
-        p.rightArm.rotation.z = -0.12;
+        b.Performance.position.y += -0.053 + 0.036 * sway;
+        b.Performance.rotation.set(-0.21 - 0.25 * crouch, 0, 0.22 * side);
       }
+    }
+    if (vex) {
+      b.Carbine.visible = !b.Performance.visible;
+      b.Strap.rotation.set(0.17 + 0.19 * sin(beat) + stride, 0, 0.27 + 0.17 * sin(t * 4.1) - 0.6 * lean);
+    } else if (lyra) {
+      b.Ponytail.rotation.set(
+        0.03 + cos(beat - 0.95) * 0.132 + step * 0.31,
+        -0.19 + sin(t * 3) * 0.16 - 0.41 * lean,
+        0.15 * sway,
+      );
+      b.Halo.rotation.set(0.13 * sin(t * 2) - 0.17, t * 0.94, 0.14 * cos(t * 2.63), 'ZXY');
+      b.Halo.position.y = (lobby ? 0.411 : 0.36) + 0.035 * lift;
+      for (const s of dir) {
+        const k = s > 0 ? 'L' : 'R';
+        b['Scarf' + k].rotation.set(
+          0.13 * sin(t * 5 + s) + step * 0.36,
+          0.41 * lean - 0.09 * s,
+          0.15 * cos(t * 4.2 + s) + 0.21 * side,
+        );
+        b['Fauld' + k].rotation.z = s * (0.34 + 0.067 * pulse + 0.17 * step);
+      }
+    }
 
-      // Show holographic instrument / cast prop during FNF solo
-      if (p.castProp) {
-        p.castProp.visible = isCasting;
-        if (isCasting) {
-          p.castProp.rotation.z += dtSec * (characterCode === 'bastion' ? 3.5 : 0.8);
-          if (characterCode === 'lyra') p.castProp.rotation.y += dtSec * 4.0;
-        }
+    // VEX grips the receiver and the forward rail of the same rigid weapon.
+    const aim = Q(
+      0.24 - 0.26 * recoil - 0.09 * pulse,
+      (near || lobby ? 1.69 : 1.31) * (1 - recoil) + 0.27 * recoil,
+      -0.1 + recoil * 0.164,
+    );
+    const butt = V(-0.205 - 0.038 * recoil, 0.27 + 0.078 * recoil, 0.293 - recoil * 0.07);
+    for (const s of dir) {
+      const k = s === 1 ? 'L' : 'R';
+      const right = s === -1;
+      let target, hand;
+      let pole = V(s, -0.72, -0.69);
+      if (vex) {
+        target = right ? butt.clone() : V(0.04, -0.031, 0.431).applyQuaternion(aim).add(butt);
+        hand = right ? aim.clone() : Q(-1.33, -0.35, 0.57);
+      } else if (heavy) {
+        target = V(s * (0.58 + 0.032 * sway), 0.26 + s * 0.063 + 0.067 * pulse, 0.365 + 0.073 * s);
+        if (right) target.lerp(V(-0.26, 0.43, 0.62), recoil);
+        hand = Q(-1.24 - 0.34 * pulse, 0.27 * -s, 0.35 * s);
+        pole = V(s * 0.42, -1, -0.4);
+      } else {
+        target = right ? V(-0.31, 0.36 + 0.06 * sway, 0.23) : V(0.48 + groove, 0.143 + 0.087 * sway, 0.18);
+        target.lerp(right ? V(-0.095, 0.42, 0.51) : V(0.47, 0.24, 0.32), recoil);
+        hand = right ? Q(-0.6 + recoil * 0.79, 0, -0.41) : Q(-0.8, -0.41, 0.32);
       }
-      if (p.ribbons) {
-        p.ribbons[0].rotation.x = 0.45 + Math.sin(tSec * 7.0) * 0.25;
-        p.ribbons[1].rotation.x = 0.55 + Math.cos(tSec * 7.0) * 0.25;
-      }
+      const liftHand = up * 0.33 - crouch * 0.21 + s * side * 0.23;
+      let dance;
+      if (heavy) {
+        const strike = (1 + s * cos(beat)) * 0.5;
+        dance = V(
+          s * (0.41 + up * 0.23 + strike * 0.111),
+          0.314 + liftHand + 0.33 * strike,
+          0.482 - 0.12 * strike,
+        );
+      } else if (lyra) dance = right ? V(-0.137, 0.441, 0.315) : V(0.69, 0.53 + liftHand + 0.2 * sway, 0.158);
+      else dance = V(0.28 * s + 0.116 * side, 0.31 + s * 0.048 + 0.062 * sin(beat + s), 0.4);
+      target.lerp(dance, cast).lerp(V(0.324 * s, 0.16 - 0.08 * slam, 0.501), slam);
+      target.x += 0.08 * step * s;
+      if (cast > 0) hand.slerp(Q(lyra && right ? 0.04 : -1.12, 0, lyra && right ? -0.45 : -0.41 * s), cast);
+      poseLimb(b['Arm' + k], b['Elbow' + k], b['Wrist' + k], target, pole, hand);
+    }
 
-      // Boost emissive glow on beat & combo!
-      const comboGlow = Math.min(1.2, (player.combo || 0) * 0.06);
-      for (const m of p.accents) {
-        m.emissiveIntensity = isHit ? 4.0 : 1.4 + pulse * 0.8 + comboGlow;
-      }
-    },
-  };
+    light.pulseLight.value = (lobby ? 1.38 : 1.05) + pulse * 0.56 + combo * 0.47 + cast * 0.58;
+    light.damage.value = hit * hit * 0.42;
+  }
+
+  return { root, code, update, reset, feet: [b.FootL, b.FootR] };
 }

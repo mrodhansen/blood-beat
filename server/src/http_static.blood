@@ -108,6 +108,8 @@ pub fn content_type_for(path: str) -> str {
     else if path.ends_with(".mp3") { "audio/mpeg" }
     else if path.ends_with(".m4a") { "audio/mp4" }
     else if path.ends_with(".ogg") { "audio/ogg" }
+    else if path.ends_with(".glb") { "model/gltf-binary" }
+    else if path.ends_with(".gltf") { "model/gltf+json" }
     else { "application/octet-stream" }
 }
 
@@ -127,7 +129,7 @@ pub fn build_http_response(status: str, ctype: str, body: [u8]) -> std.bytes.Byt
 pub fn serve_static_file(web_dir: str, req_path: str) -> std.bytes.Bytes needs { std.sys.Fs } {
     if req_path == "/health" {
         let ok = std.bytes.Bytes.new()
-        ok.push_str("{\"ok\":true,\"game\":\"beatblood\"}")
+        ok.push_str("{\"ok\":true,\"game\":\"blood-beat\"}")
         return build_http_response("200 OK", "application/json", ok.view_of())
     }
 

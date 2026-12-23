@@ -180,7 +180,7 @@ pub fn run_server() -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sy
     }
     defer { std.sys.Net.close_quiet(move listener) }
 
-    std.sys.Stdio.eprintln("BEATBLOOD Blood multiplayer server listening on http://localhost:${port} (web=${web_dir})")
+    std.sys.Stdio.eprintln("BLOOD BEAT Blood multiplayer server listening on http://localhost:${port} (web=${web_dir})")
 
     let conns = Vec.new_linear<ClientConn>()
     let next_conn_id: u64 = 1u64
