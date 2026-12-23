@@ -1,7 +1,8 @@
 Package {
     name: "beatblood_wasm"
     deps: [
-        Dep { name: "beatblood_core", source: .Path { path: "../core" } }
+        Dep { name: "beatblood_core", source: .Path { path: "../core" } },
+        Dep { name: "beatblood_render3d", source: .Path { path: "../render3d" } }
     ]
     ffi: Ffi {
         symbols: ["bb_*"]

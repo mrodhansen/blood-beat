@@ -1,0 +1,400 @@
+namespace beatblood_render3d
+
+// Pure Blood fighter animation & 2-link analytical Inverse Kinematics solver.
+// Exact port of characters3d.js running at native WASM speed inside Blood.
+
+@derive(Copy, bind.Pack)
+pub struct FighterAnimState {
+    pub lean: f32,
+    pub stride: f32,
+    pub turn: f32,
+    pub cast: f32,
+    pub recoil: f32,
+    pub step: f32,
+    pub slam: f32,
+    pub world_x: f32,
+    pub world_z: f32,
+    pub guard: f32,
+    pub initialized: bool,
+}
+
+pub fn FighterAnimState.new() -> FighterAnimState {
+    FighterAnimState {
+        lean: 0.0f32,
+        stride: 0.0f32,
+        turn: 0.0f32,
+        cast: 0.0f32,
+        recoil: 0.0f32,
+        step: 0.0f32,
+        slam: 0.0f32,
+        world_x: 0.0f32,
+        world_z: 0.0f32,
+        guard: 0.0f32,
+        initialized: false,
+    }
+}
+
+pub fn FighterAnimState.reset_pose(mut a: FighterAnimState) {
+    a.lean = 0.0f32
+    a.stride = 0.0f32
+    a.turn = 0.0f32
+    a.cast = 0.0f32
+    a.recoil = 0.0f32
+    a.step = 0.0f32
+    a.slam = 0.0f32
+}
+
+@derive(Copy)
+pub struct RigInput {
+    pub char_id: u8,       // 0 = vex, 1 = bastion, 2 = lyra
+    pub slot: u8,          // 0 or 1
+    pub dt: f32,
+    pub pulse: f32,
+    pub t_sec: f32,
+    pub beat: f32,
+    pub combo: i64,
+    pub fnf_active: bool,
+    pub last_fnf_lane: i64,
+    pub fnf_pose_ms: f32,
+    pub hit_flash_ms: f32,
+    pub cast_flash_ms: f32,
+    pub shoot_anim_ms: f32,
+    pub shield_anim_ms: f32,
+    pub move_vx: f32,
+    pub move_vz: f32,
+    pub guard: f32,
+    pub near: bool,
+    pub lobby: bool,
+    pub lobby_angle: f32,
+    pub lobby_pos_x: f32,
+    pub lobby_pos_y_extra: f32,
+    pub outcome: f32,
+}
+
+pub struct RigPose {
+    pub world_mats: Vec<Mat4>, // 28 joint world matrices
+    pub visible: Vec<bool>,    // 28 joint visibility flags
+    pub foot_l_local: Vec3,    // FootL pos relative to player group origin (world_x, FLOOR, world_z)
+    pub foot_r_local: Vec3,    // FootR pos relative to player group origin
+    pub pulse_light: f32,
+    pub damage: f32,
+    pub drum_visible: bool,
+    pub drum_wave: f32,
+    pub drum_world: Mat4,
+}
+
+priv fn unit_f32(x: f32) -> f32 {
+    clamp_f32(x, 0.0f32, 1.0f32)
+}
+
+priv fn anim_weight(ms: f32, dur: f32) -> f32 {
+    std.f32.sin(unit_f32(ms / dur) * PI * 0.67f32)
+}
+
+pub fn eval_fighter_rig(
+    skel: FighterSkeleton,
+    mut st: FighterAnimState,
+    inp: RigInput,
+    group_origin: Vec3,
+) -> RigPose {
+    let vex = inp.char_id == 0u8
+    let heavy = inp.char_id == 1u8
+    let lyra = inp.char_id == 2u8
+    let facing = if inp.slot != 0u8 { 1.0f32 } else { -1.0f32 }
+    let rest = if heavy { 0.92f32 } else { 0.94f32 }
+    let ankle_h = if heavy { 0.16f32 } else { 0.14f32 }
+    let base_yaw = if inp.slot == 0u8 { PI } else { 0.0f32 }
+
+    let dt = inp.dt
+    let beat = inp.beat * TAU
+    let sway = std.f32.sin(beat * 0.5f32)
+    let lift = 1.0f32 - std.f32.cos(beat)
+    let combo = unit_f32(inp.combo.to_f32() / 12.0f32)
+    let solo = inp.fnf_active
+    let lane = inp.last_fnf_lane
+    let pose = anim_weight(inp.fnf_pose_ms, 320.0f32)
+    let side = (if lane == 0 { -1.0f32 } else if lane == 3 { 1.0f32 } else { 0.0f32 }) * pose
+    let up = if lane == 2 { pose } else { 0.0f32 }
+    let crouch = if lane == 1 { pose } else { 0.0f32 }
+    let hit = anim_weight(inp.hit_flash_ms, 280.0f32)
+    let fire = if solo { 0.0f32 } else { anim_weight(inp.cast_flash_ms, 650.0f32) }
+    let speed = clamp_f32(facing * inp.move_vx * 0.055f32, -1.0f32, 1.0f32)
+
+    st.lean = damp_f32(st.lean, speed, 19.0f32, dt)
+    st.stride = damp_f32(st.stride, clamp_f32(facing * inp.move_vz * 0.06f32, -1.0f32, 1.0f32), 19.0f32, dt)
+    st.step = max_f32(st.step - dt * 5.8f32, max_f32(abs_f32(speed), abs_f32(st.stride)))
+    st.recoil = damp_f32(st.recoil, max_f32(anim_weight(inp.shoot_anim_ms, 260.0f32), fire), 30.0f32, dt)
+    st.slam = damp_f32(st.slam, anim_weight(inp.shield_anim_ms, 280.0f32), 24.0f32, dt)
+    st.cast = damp_f32(st.cast, if solo { 1.0f32 } else { 0.0f32 }, 17.0f32, dt)
+    st.turn = damp_f32(st.turn, if inp.near && solo { 1.0f32 } else { 0.0f32 }, 12.0f32, dt)
+
+    let lean = st.lean
+    let stride = st.stride
+    let step = st.step
+    let recoil = st.recoil
+    let slam = st.slam
+    let cast = st.cast
+    let turn = st.turn
+    let t = inp.t_sec
+    let pulse = inp.pulse
+
+    // Local TRS arrays initialized from skeleton rest pose
+    let lpos = Vec.with_capacity<Vec3>(JOINT_COUNT)
+    let lrot = Vec.with_capacity<Quat>(JOINT_COUNT)
+    let lscl = Vec.with_capacity<Vec3>(JOINT_COUNT)
+    let vis = Vec.with_capacity<bool>(JOINT_COUNT)
+    for i in 0u64..JOINT_COUNT {
+        let j = skel.joints[i]
+        lpos.push(j.pos)
+        lrot.push(j.quat)
+        lscl.push(Vec3.one())
+        vis.push(j.exists)
+    }
+
+    // Body root transform
+    let levitation = if lyra && !inp.lobby {
+        0.19f32 + lift * 0.046f32 + std.f32.sin(t * 2.7f32) * 0.026f32
+    } else {
+        0.0f32
+    }
+    let hop = 0.19f32 * up + 0.18f32 * std.f32.sin(turn * PI) + step * 0.071f32
+    let body_x = if inp.lobby { inp.lobby_pos_x } else { 0.301f32 * inp.guard }
+    let body_y = levitation + hop + (if inp.lobby { inp.lobby_pos_y_extra } else { 0.0f32 })
+    let body_z = -0.18f32 * hit * facing
+    let body_yaw = if inp.lobby {
+        inp.lobby_angle
+    } else {
+        base_yaw + turn * PI - facing * inp.guard * 0.33f32 * (1.0f32 - cast)
+    }
+    lpos[J_BODY.to_u64()] = vec3(body_x, body_y, body_z)
+    lrot[J_BODY.to_u64()] = Quat.from_euler_yxz(0.0f32, body_yaw, 0.0f32)
+
+    // Pelvis
+    let dip = (0.052f32 * pulse + 0.02f32 * std.f32.cos(beat) + 0.12f32 * crouch + 0.087f32 * slam) * (if heavy { 0.8f32 } else { 1.0f32 })
+    let stance = (if heavy { 0.452f32 } else if lyra { 0.216f32 } else { 0.362f32 }) - 0.059f32 * abs_f32(inp.guard)
+    let pelvis_pos = vec3(
+        0.032f32 * sway + 0.076f32 * side + lean * 0.048f32 + 0.086f32 * inp.guard * facing * std.f32.cos(turn * PI),
+        rest - (if lyra { 0.046f32 } else { 0.104f32 }) - dip,
+        0.0f32,
+    )
+    lpos[J_PELVIS.to_u64()] = pelvis_pos
+
+    // Legs (2-link IK)
+    let dirs = [-1.0f32, 1.0f32]
+    for di in 0u64..2u64 {
+        let s = dirs[di]
+        let hip_i = if s > 0.0f32 { J_HIP_L.to_u64() } else { J_HIP_R.to_u64() }
+        let knee_i = if s > 0.0f32 { J_KNEE_L.to_u64() } else { J_KNEE_R.to_u64() }
+        let foot_i = if s > 0.0f32 { J_FOOT_L.to_u64() } else { J_FOOT_R.to_u64() }
+        let plie = if lyra && s < 0.0f32 { 0.24f32 + 0.051f32 * sway } else { 0.0f32 }
+        let target = vec3(
+            s * stance - lean * 0.13f32,
+            ankle_h + plie + (if s * lean > 0.0f32 { step * 0.174f32 } else { 0.0f32 }),
+            (if lyra { 0.09f32 } else { 0.153f32 }) * s - 0.204f32 * stride - plie,
+        ).sub(pelvis_pos)
+        let ori = Quat.from_euler_yxz(0.11f32 * step + (if lyra { 0.37f32 + plie } else { 0.0f32 }), s * 0.29f32, 0.0f32)
+        let (uq, lq, eq) = pose_limb(
+            lpos[hip_i],
+            lpos[knee_i].y,
+            lpos[foot_i].y,
+            target,
+            vec3(s * 0.57f32, 0.0f32, 1.0f32),
+            ori,
+        )
+        lrot[hip_i] = uq
+        lrot[knee_i] = lq
+        lrot[foot_i] = eq
+    }
+
+    // Torso, Head, Hair
+    let groove = 0.026f32 * sway + 0.052f32 * cast * std.f32.sin(beat)
+    let yaw = (if vex { if inp.near { -0.12f32 } else { -0.38f32 } } else if heavy { 0.255f32 } else { -0.31f32 }) * (1.0f32 - cast) + 0.42f32 * side + 0.14f32 * lean
+    let torso_rx = 0.113f32 + 0.21f32 * stride - 0.42f32 * hit - 0.2f32 * recoil + 0.4f32 * slam + 0.34f32 * crouch - 0.26f32 * up + (if inp.lobby && inp.outcome < 0.0f32 { 0.095f32 } else { 0.0f32 })
+    let torso_ry = yaw + groove + 0.17f32 * recoil
+    let torso_rz = -lean * 0.33f32 - 0.32f32 * side + groove
+    lrot[J_TORSO.to_u64()] = Quat.from_euler_yxz(torso_rx, torso_ry, torso_rz)
+
+    let head_rx = 0.115f32 * pulse - 0.076f32 - 0.09f32 * hit - 0.18f32 * up - (if inp.lobby { 0.052f32 + 0.15f32 * inp.outcome } else { 0.0f32 })
+    let head_ry = -yaw * 0.82f32 + 0.11f32 * side + (if inp.lobby {
+        (if inp.slot != 0u8 { -1.0f32 } else { 1.0f32 }) * (if vex { 0.147f32 } else if heavy { 0.118f32 } else { 0.06f32 })
+    } else { 0.0f32 })
+    let head_rz = -0.046f32 * sway - 0.12f32 * side
+    lrot[J_HEAD.to_u64()] = Quat.from_euler_xyz(head_rx, head_ry, head_rz)
+
+    lrot[J_HAIR.to_u64()] = Quat.from_euler_xyz(-0.057f32 * pulse + 0.05f32 * stride, 0.0f32, 0.0f32)
+
+    // Performance prop (Mic / Drum)
+    let perf_vis = cast > 0.13f32
+    vis[J_PERFORMANCE.to_u64()] = perf_vis && skel.joints[J_PERFORMANCE.to_u64()].exists
+    let cast_origin = skel.joints[J_PERFORMANCE.to_u64()].pos
+    lpos[J_PERFORMANCE.to_u64()] = cast_origin
+    let drum_wave = 0.0f32
+    if perf_vis {
+        if heavy {
+            drum_wave = inp.beat * 2.0f32
+            let dp = lpos[J_DRUM.to_u64()]
+            lpos[J_DRUM.to_u64()] = vec3(dp.x, dp.y, 0.587f32)
+            lrot[J_DRUM.to_u64()] = Quat.from_euler_xyz(-1.04f32 - 0.25f32 * crouch, 0.0f32, t * 1.16f32)
+            let ds = 1.09f32 + pulse * 0.045f32
+            lscl[J_DRUM.to_u64()] = vec3(ds, ds, ds)
+            lpos[J_PERFORMANCE.to_u64()] = vec3(cast_origin.x, 0.187f32 + 0.027f32 * std.f32.cos(beat), cast_origin.z)
+        } else {
+            lpos[J_PERFORMANCE.to_u64()] = vec3(cast_origin.x, cast_origin.y - 0.053f32 + 0.036f32 * sway, cast_origin.z)
+            lrot[J_PERFORMANCE.to_u64()] = Quat.from_euler_xyz(-0.21f32 - 0.25f32 * crouch, 0.0f32, 0.22f32 * side)
+        }
+    }
+
+    if vex {
+        vis[J_CARBINE.to_u64()] = !perf_vis && skel.joints[J_CARBINE.to_u64()].exists
+        lrot[J_STRAP.to_u64()] = Quat.from_euler_xyz(
+            0.17f32 + 0.19f32 * std.f32.sin(beat) + stride,
+            0.0f32,
+            0.27f32 + 0.17f32 * std.f32.sin(t * 4.1f32) - 0.6f32 * lean,
+        )
+    } else if lyra {
+        lrot[J_PONYTAIL.to_u64()] = Quat.from_euler_xyz(
+            0.03f32 + std.f32.cos(beat - 0.95f32) * 0.132f32 + step * 0.31f32,
+            -0.19f32 + std.f32.sin(t * 3.0f32) * 0.16f32 - 0.41f32 * lean,
+            0.15f32 * sway,
+        )
+        lrot[J_HALO.to_u64()] = Quat.from_euler_zxy(
+            0.13f32 * std.f32.sin(t * 2.0f32) - 0.17f32,
+            t * 0.94f32,
+            0.14f32 * std.f32.cos(t * 2.63f32),
+        )
+        let hp = lpos[J_HALO.to_u64()]
+        lpos[J_HALO.to_u64()] = vec3(hp.x, (if inp.lobby { 0.411f32 } else { 0.36f32 }) + 0.035f32 * lift, hp.z)
+        for di in 0u64..2u64 {
+            let s = dirs[di]
+            let sc_i = if s > 0.0f32 { J_SCARF_L.to_u64() } else { J_SCARF_R.to_u64() }
+            let fa_i = if s > 0.0f32 { J_FAULD_L.to_u64() } else { J_FAULD_R.to_u64() }
+            lrot[sc_i] = Quat.from_euler_xyz(
+                0.13f32 * std.f32.sin(t * 5.0f32 + s) + step * 0.36f32,
+                0.41f32 * lean - 0.09f32 * s,
+                0.15f32 * std.f32.cos(t * 4.2f32 + s) + 0.21f32 * side,
+            )
+            lrot[fa_i] = Quat.from_euler_xyz(0.0f32, 0.0f32, s * (0.34f32 + 0.067f32 * pulse + 0.17f32 * step))
+        }
+    }
+
+    // Arms (2-link IK)
+    let aim = Quat.from_euler_yxz(
+        0.24f32 - 0.26f32 * recoil - 0.09f32 * pulse,
+        (if inp.near || inp.lobby { 1.69f32 } else { 1.31f32 }) * (1.0f32 - recoil) + 0.27f32 * recoil,
+        -0.1f32 + recoil * 0.164f32,
+    )
+    let butt = vec3(-0.205f32 - 0.038f32 * recoil, 0.27f32 + 0.078f32 * recoil, 0.293f32 - recoil * 0.07f32)
+    for di in 0u64..2u64 {
+        let s = dirs[di]
+        let right = s < 0.0f32
+        let arm_i = if !right { J_ARM_L.to_u64() } else { J_ARM_R.to_u64() }
+        let elb_i = if !right { J_ELBOW_L.to_u64() } else { J_ELBOW_R.to_u64() }
+        let wri_i = if !right { J_WRIST_L.to_u64() } else { J_WRIST_R.to_u64() }
+
+        let target = Vec3.zero()
+        let hand = Quat.identity()
+        let pole = vec3(s, -0.72f32, -0.69f32)
+
+        if vex {
+            target = if right { butt } else { aim.rotate_vec(vec3(0.04f32, -0.031f32, 0.431f32)).add(butt) }
+            hand = if right { aim } else { Quat.from_euler_yxz(-1.33f32, -0.35f32, 0.57f32) }
+        } else if heavy {
+            target = vec3(s * (0.58f32 + 0.032f32 * sway), 0.26f32 + s * 0.063f32 + 0.067f32 * pulse, 0.365f32 + 0.073f32 * s)
+            if right { target = target.lerp(vec3(-0.26f32, 0.43f32, 0.62f32), recoil) }
+            hand = Quat.from_euler_yxz(-1.24f32 - 0.34f32 * pulse, 0.27f32 * -s, 0.35f32 * s)
+            pole = vec3(s * 0.42f32, -1.0f32, -0.4f32)
+        } else {
+            target = if right {
+                vec3(-0.31f32, 0.36f32 + 0.06f32 * sway, 0.23f32)
+            } else {
+                vec3(0.48f32 + groove, 0.143f32 + 0.087f32 * sway, 0.18f32)
+            }
+            let r_tgt = if right { vec3(-0.095f32, 0.42f32, 0.51f32) } else { vec3(0.47f32, 0.24f32, 0.32f32) }
+            target = target.lerp(r_tgt, recoil)
+            hand = if right {
+                Quat.from_euler_yxz(-0.6f32 + recoil * 0.79f32, 0.0f32, -0.41f32)
+            } else {
+                Quat.from_euler_yxz(-0.8f32, -0.41f32, 0.32f32)
+            }
+        }
+
+        let lift_hand = up * 0.33f32 - crouch * 0.21f32 + s * side * 0.23f32
+        let dance = if heavy {
+            let st_v = (1.0f32 + s * std.f32.cos(beat)) * 0.5f32
+            vec3(s * (0.41f32 + up * 0.23f32 + st_v * 0.111f32), 0.314f32 + lift_hand + 0.33f32 * st_v, 0.482f32 - 0.12f32 * st_v)
+        } else if lyra {
+            if right { vec3(-0.137f32, 0.441f32, 0.315f32) } else { vec3(0.69f32, 0.53f32 + lift_hand + 0.2f32 * sway, 0.158f32) }
+        } else {
+            vec3(0.28f32 * s + 0.116f32 * side, 0.31f32 + s * 0.048f32 + 0.062f32 * std.f32.sin(beat + s), 0.4f32)
+        }
+
+        target = target.lerp(dance, cast).lerp(vec3(0.324f32 * s, 0.16f32 - 0.08f32 * slam, 0.501f32), slam)
+        target = vec3(target.x + 0.08f32 * step * s, target.y, target.z)
+        if cast > 0.0f32 {
+            let cast_hand = Quat.from_euler_yxz(
+                if lyra && right { 0.04f32 } else { -1.12f32 },
+                0.0f32,
+                if lyra && right { -0.45f32 } else { -0.41f32 * s },
+            )
+            hand = hand.slerp(cast_hand, cast)
+        }
+
+        let (uq, lq, eq) = pose_limb(lpos[arm_i], lpos[elb_i].y, lpos[wri_i].y, target, pole, hand)
+        lrot[arm_i] = uq
+        lrot[elb_i] = lq
+        lrot[wri_i] = eq
+    }
+
+    // Forward kinematics: resolve parent-before-child world transforms and inherited visibility
+    let computed = Vec.with_capacity<bool>(JOINT_COUNT)
+    let worlds = Vec.with_capacity<Mat4>(JOINT_COUNT)
+    let eff_vis = Vec.with_capacity<bool>(JOINT_COUNT)
+    for _i in 0u64..JOINT_COUNT {
+        computed.push(false)
+        worlds.push(Mat4.identity())
+        eff_vis.push(false)
+    }
+
+    let root_m = Mat4.translation(group_origin.x, group_origin.y, group_origin.z)
+    for _pass in 0u64..8u64 {
+        for i in 0u64..JOINT_COUNT {
+            if computed[i] { continue }
+            let j = skel.joints[i]
+            if !j.exists {
+                computed[i] = true
+                eff_vis[i] = false
+                continue
+            }
+            if j.parent < 0i32 {
+                worlds[i] = root_m.mul(Mat4.compose(lpos[i], lrot[i], lscl[i]))
+                eff_vis[i] = vis[i]
+                computed[i] = true
+            } else {
+                let pi = j.parent.to_u64()
+                if computed[pi] {
+                    worlds[i] = worlds[pi].mul(Mat4.compose(lpos[i], lrot[i], lscl[i]))
+                    eff_vis[i] = eff_vis[pi] && vis[i]
+                    computed[i] = true
+                }
+            }
+        }
+    }
+
+    let fl_w = vec3(worlds[J_FOOT_L.to_u64()].m[12], worlds[J_FOOT_L.to_u64()].m[13], worlds[J_FOOT_L.to_u64()].m[14])
+    let fr_w = vec3(worlds[J_FOOT_R.to_u64()].m[12], worlds[J_FOOT_R.to_u64()].m[13], worlds[J_FOOT_R.to_u64()].m[14])
+
+    let drum_vis = heavy && eff_vis[J_DRUM.to_u64()]
+    let drum_world = worlds[J_DRUM.to_u64()].mul(Mat4.compose(Vec3.zero(), Quat.identity(), vec3(0.906f32, 0.906f32, 1.0f32)))
+
+    RigPose {
+        world_mats: move worlds,
+        visible: move eff_vis,
+        foot_l_local: fl_w.sub(group_origin),
+        foot_r_local: fr_w.sub(group_origin),
+        pulse_light: (if inp.lobby { 1.38f32 } else { 1.05f32 }) + pulse * 0.56f32 + combo * 0.47f32 + cast * 0.58f32,
+        damage: hit * hit * 0.42f32,
+        drum_visible: drum_vis,
+        drum_wave: drum_wave,
+        drum_world: drum_world,
+    }
+}

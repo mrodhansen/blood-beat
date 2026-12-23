@@ -1,0 +1,127 @@
+namespace beatblood_render3d
+
+// Pure unit tests for Blood's 3D graphics engine:
+// GLB binary parser & vertex baker, procedural geometry & static scene builder,
+// 2-link analytical IK, off-axis camera, and Arena/FaceOff binary frame output.
+
+priv fn build_test_glb() -> std.bytes.Bytes {
+    // Build a valid GLB 2.0 binary with Body -> Pelvis -> Torso -> Head -> FootL/FootR
+    // and one triangle mesh attached to Body with PBR material factors.
+    let bin = std.bytes.Bytes.new()
+    // 3 positions (36 bytes, offset 0)
+    push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 0.0f32)
+    push_f32_le(mut bin, 1.0f32); push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 0.0f32)
+    push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 1.0f32); push_f32_le(mut bin, 0.0f32)
+    // 3 normals (36 bytes, offset 36)
+    push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 1.0f32)
+    push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 1.0f32)
+    push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 1.0f32)
+    // 3 u16 indices (6 bytes, offset 72) + 2 bytes pad = 80 bytes
+    push_u16_le(mut bin, 0u16); push_u16_le(mut bin, 1u16); push_u16_le(mut bin, 2u16); push_u16_le(mut bin, 0u16)
+
+    let j = std.bytes.Bytes.new()
+    j.push_str("{\"asset\":{\"version\":\"2.0\"},\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":72,\"byteLength\":6}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":2,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.2,0.8,1.0,1.0],\"metallicFactor\":0.5,\"roughnessFactor\":0.3},\"emissiveFactor\":[0.1,0.4,0.5]}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1},\"indices\":2,\"material\":0}]}],\"nodes\":[{\"name\":\"Body\",\"mesh\":0,\"children\":[1]},{\"name\":\"Pelvis\",\"translation\":[0,0.9,0],\"children\":[2,3,4]},{\"name\":\"Torso\",\"translation\":[0,0.2,0],\"children\":[5]},{\"name\":\"FootL\",\"translation\":[0.2,-0.8,0]},{\"name\":\"FootR\",\"translation\":[-0.2,-0.8,0]},{\"name\":\"Head\",\"translation\":[0,0.4,0]}]}")
+    while (j.len() % 4u64) != 0u64 { j.push_str(" ") }
+
+    let total_len = (12u64 + 8u64 + j.len() + 8u64 + bin.len()).to_u32()
+    let glb = std.bytes.Bytes.new()
+    push_u32_le(mut glb, 0x4654_6C67u32) // "glTF"
+    push_u32_le(mut glb, 2u32)
+    push_u32_le(mut glb, total_len)
+    push_u32_le(mut glb, j.len().to_u32())
+    push_u32_le(mut glb, 0x4E4F_534Au32) // "JSON"
+    glb.push_bytes(j.view_of())
+    push_u32_le(mut glb, bin.len().to_u32())
+    push_u32_le(mut glb, 0x004E_4942u32) // "BIN\0"
+    glb.push_bytes(bin.view_of())
+    glb
+}
+
+test "pure Blood GLB parser extracts joints and bakes vertices" {
+    let glb = build_test_glb()
+    let meshes_out = std.bytes.Bytes.new()
+    let skel_res = try {
+        Option.Some(parse_fighter_glb(glb.view_of(), 100u32, mut meshes_out)?)
+    } catch {
+        std.Malformed { .. } => Option<FighterSkeleton>.None,
+    }
+    let .Some(skel) = move skel_res else {
+        assert false
+        return
+    }
+    assert skel.loaded
+    assert skel.joints[J_BODY.to_u64()].exists
+    assert skel.joints[J_BODY.to_u64()].mesh_id == 100i32
+    assert skel.joints[J_PELVIS.to_u64()].exists
+    assert skel.joints[J_PELVIS.to_u64()].parent == J_BODY.to_i32()
+    assert skel.joints[J_TORSO.to_u64()].exists
+    assert skel.joints[J_HEAD.to_u64()].exists
+    assert skel.joints[J_FOOT_L.to_u64()].exists
+    assert skel.joints[J_FOOT_R.to_u64()].exists
+    // 4 (count) + 12 (hdr) + 3*48 (verts) + 3*4 (idxs) = 172 bytes
+    assert meshes_out.len() == 172u64
+}
+
+test "static scene blob and Arena/FaceOff binary frame emission" {
+    let static_blob = std.bytes.Bytes.new()
+    build_static_scene_blob(mut static_blob)
+    assert static_blob.len() > 50000u64
+
+    let world = RenderWorld.new()
+    let glb = build_test_glb()
+    for ci in 0u64..3u64 {
+        let m_out = std.bytes.Bytes.new()
+        let skel_res = try {
+            Option.Some(parse_fighter_glb(glb.view_of(), (100u64 + ci * 30u64).to_u32(), mut m_out)?)
+        } catch {
+            std.Malformed { .. } => Option<FighterSkeleton>.None,
+        }
+        let .Some(skel) = move skel_res else {
+            assert false
+            return
+        }
+        world.skeletons[ci] = move skel
+    }
+
+    // FaceOff frame
+    let fo_out = std.bytes.Bytes.new()
+    world.render_faceoff(0u8, 1u8, 0.016f32, 1.5f32, 1440.0f32, 900.0f32, false, 0.0f32, mut fo_out)
+    assert fo_out.len() > HEADER_FLOATS * 4u64
+
+    // Arena frame from real MatchState with active combat + sparks
+    let st = beatblood_core.MatchState.new(
+        beatblood_core.GameMode.VsCpu,
+        beatblood_core.CharacterId.Vex,
+        beatblood_core.CharacterId.Bastion,
+        1u8,
+        1u8,
+        42u64,
+    )
+    st.tick(2000.0)
+    st.apply_action(0u8, beatblood_core.ActionKind.Shoot)
+    st.apply_action(1u8, beatblood_core.ActionKind.BuildBarrier)
+    let snap = snapshot_from_match(st)
+    let ar_out = std.bytes.Bytes.new()
+    world.render_arena(snap, true, 0.016f32, 1.6f32, mut ar_out)
+    assert ar_out.len() > HEADER_FLOATS * 4u64 + 16u64 * DRAW_STRIDE * 4u64
+}
+
+test "pose_limb 2-link IK and off-axis perspective camera" {
+    let (uq, lq, eq) = pose_limb(
+        vec3(0.15f32, 0.0f32, 0.0f32),
+        -0.42f32,
+        -0.42f32,
+        vec3(0.2f32, -0.7f32, 0.1f32),
+        vec3(0.57f32, 0.0f32, 1.0f32),
+        Quat.identity(),
+    )
+    let ul = std.f32.sqrt(uq.x * uq.x + uq.y * uq.y + uq.z * uq.z + uq.w * uq.w)
+    let ll = std.f32.sqrt(lq.x * lq.x + lq.y * lq.y + lq.z * lq.z + lq.w * lq.w)
+    let el = std.f32.sqrt(eq.x * eq.x + eq.y * eq.y + eq.z * eq.z + eq.w * eq.w)
+    assert abs_f32(ul - 1.0f32) < 0.001f32
+    assert abs_f32(ll - 1.0f32) < 0.001f32
+    assert abs_f32(el - 1.0f32) < 0.001f32
+
+    let p = Mat4.perspective_off_axis(1.2f32, 1.6f32, 0.1f32, 80.0f32, 0.0f32, -0.05f32)
+    assert p.m[0] > 0.0f32 && p.m[5] > 0.0f32 && p.m[11] == -1.0f32
+}

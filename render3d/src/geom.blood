@@ -1,0 +1,924 @@
+namespace beatblood_render3d
+
+// Pure Blood procedural 3D geometry generator and static stage/venue fixture builder.
+// Generates every non-GLB mesh and static instanced stage/venue object directly inside Blood WASM.
+
+pub const STEP: f32 = 1.53f32
+pub const FLOOR: f32 = 0.06f32
+pub const HALF: f32 = 3.825f32 // STEP * 2.5
+
+pub const COL_TEAM0: u32 = 0x00DBFFu32
+pub const COL_TEAM1: u32 = 0xFF205Au32
+pub const COL_GOLD: u32 = 0xFFB51Bu32
+
+pub const MESH_TILE_SLAB: u32 = 0u32
+pub const MESH_PLINTH_SLAB: u32 = 1u32
+pub const MESH_BARRIER_CASING: u32 = 2u32
+pub const MESH_BOX: u32 = 3u32
+pub const MESH_PLANE_XY: u32 = 4u32
+pub const MESH_PLANE_XZ: u32 = 5u32
+pub const MESH_SPHERE: u32 = 6u32
+pub const MESH_TORUS_THIN: u32 = 7u32
+pub const MESH_TORUS_THICK: u32 = 8u32
+pub const MESH_OCTAHEDRON: u32 = 9u32
+pub const MESH_SHIELD_SURFACE: u32 = 10u32
+pub const MESH_COLUMN: u32 = 11u32
+pub const MESH_CONE_Z: u32 = 12u32
+pub const MESH_BEAM_CORE_Z: u32 = 13u32
+pub const MESH_PRESSURE_FRONT: u32 = 14u32
+pub const MESH_WAVE_ARC: u32 = 15u32
+pub const MESH_HELIX: u32 = 16u32
+pub const MESH_AUDIENCE_BOWL: u32 = 17u32
+pub const MESH_EQ_BAR: u32 = 18u32
+pub const MESH_SPEAKER_METER: u32 = 19u32
+pub const MESH_SPEAKER_CONE: u32 = 20u32
+pub const MESH_SPEAKER_CAP: u32 = 21u32
+pub const MESH_SPEAKER_RIVET: u32 = 22u32
+pub const MESH_SPOT_BEAM: u32 = 23u32
+pub const MESH_SPOT_EMIT: u32 = 24u32
+
+pub fn grid_to_world(gx: f32, gz: f32) -> (f32, f32) {
+    ((gx - 2.0f32) * STEP, (4.5f32 - gz) * STEP)
+}
+
+priv struct MeshBuf {
+    verts: Vec<f32>, // interleaved pos3, norm3, uv2 (8 floats/vert)
+    idxs: Vec<u32>,
+}
+
+priv fn MeshBuf.new() -> MeshBuf {
+    MeshBuf { verts: Vec.new<f32>(), idxs: Vec.new<u32>() }
+}
+
+priv fn MeshBuf.push_vert(mut m: MeshBuf, p: Vec3, n: Vec3, u: f32, v: f32) -> u32 {
+    let id = (m.verts.len() / 8u64).to_u32()
+    m.verts.push(p.x)
+    m.verts.push(p.y)
+    m.verts.push(p.z)
+    m.verts.push(n.x)
+    m.verts.push(n.y)
+    m.verts.push(n.z)
+    m.verts.push(u)
+    m.verts.push(v)
+    id
+}
+
+priv fn MeshBuf.push_tri(mut m: MeshBuf, a: u32, b: u32, c: u32) {
+    m.idxs.push(a)
+    m.idxs.push(b)
+    m.idxs.push(c)
+}
+
+priv fn MeshBuf.push_quad(mut m: MeshBuf, a: u32, b: u32, c: u32, d: u32) {
+    m.idxs.push(a); m.idxs.push(b); m.idxs.push(c)
+    m.idxs.push(a); m.idxs.push(c); m.idxs.push(d)
+}
+
+priv fn MeshBuf.write_to(m: MeshBuf, mesh_id: u32, mut out: std.bytes.Bytes) {
+    let vcount = (m.verts.len() / 8u64).to_u32()
+    let icount = m.idxs.len().to_u32()
+    push_u32_le(mut out, mesh_id)
+    push_u32_le(mut out, vcount)
+    push_u32_le(mut out, icount)
+    for i in 0u64..m.verts.len() {
+        push_f32_le(mut out, m.verts[i])
+    }
+    for i in 0u64..m.idxs.len() {
+        push_u32_le(mut out, m.idxs[i])
+    }
+}
+
+priv fn build_box(w: f32, h: f32, d: f32) -> MeshBuf {
+    let m = MeshBuf.new()
+    let hx = w * 0.5f32
+    let hy = h * 0.5f32
+    let hz = d * 0.5f32
+
+    // +Z
+    let a = m.push_vert(vec3(-hx, -hy, hz), vec3(0.0f32, 0.0f32, 1.0f32), 0.0f32, 0.0f32)
+    let b = m.push_vert(vec3(hx, -hy, hz), vec3(0.0f32, 0.0f32, 1.0f32), 1.0f32, 0.0f32)
+    let c = m.push_vert(vec3(hx, hy, hz), vec3(0.0f32, 0.0f32, 1.0f32), 1.0f32, 1.0f32)
+    let d0 = m.push_vert(vec3(-hx, hy, hz), vec3(0.0f32, 0.0f32, 1.0f32), 0.0f32, 1.0f32)
+    m.push_quad(a, b, c, d0)
+
+    // -Z
+    let a2 = m.push_vert(vec3(hx, -hy, -hz), vec3(0.0f32, 0.0f32, -1.0f32), 0.0f32, 0.0f32)
+    let b2 = m.push_vert(vec3(-hx, -hy, -hz), vec3(0.0f32, 0.0f32, -1.0f32), 1.0f32, 0.0f32)
+    let c2 = m.push_vert(vec3(-hx, hy, -hz), vec3(0.0f32, 0.0f32, -1.0f32), 1.0f32, 1.0f32)
+    let d2 = m.push_vert(vec3(hx, hy, -hz), vec3(0.0f32, 0.0f32, -1.0f32), 0.0f32, 1.0f32)
+    m.push_quad(a2, b2, c2, d2)
+
+    // +X
+    let a3 = m.push_vert(vec3(hx, -hy, hz), vec3(1.0f32, 0.0f32, 0.0f32), 0.0f32, 0.0f32)
+    let b3 = m.push_vert(vec3(hx, -hy, -hz), vec3(1.0f32, 0.0f32, 0.0f32), 1.0f32, 0.0f32)
+    let c3 = m.push_vert(vec3(hx, hy, -hz), vec3(1.0f32, 0.0f32, 0.0f32), 1.0f32, 1.0f32)
+    let d3 = m.push_vert(vec3(hx, hy, hz), vec3(1.0f32, 0.0f32, 0.0f32), 0.0f32, 1.0f32)
+    m.push_quad(a3, b3, c3, d3)
+
+    // -X
+    let a4 = m.push_vert(vec3(-hx, -hy, -hz), vec3(-1.0f32, 0.0f32, 0.0f32), 0.0f32, 0.0f32)
+    let b4 = m.push_vert(vec3(-hx, -hy, hz), vec3(-1.0f32, 0.0f32, 0.0f32), 1.0f32, 0.0f32)
+    let c4 = m.push_vert(vec3(-hx, hy, hz), vec3(-1.0f32, 0.0f32, 0.0f32), 1.0f32, 1.0f32)
+    let d4 = m.push_vert(vec3(-hx, hy, -hz), vec3(-1.0f32, 0.0f32, 0.0f32), 0.0f32, 1.0f32)
+    m.push_quad(a4, b4, c4, d4)
+
+    // +Y
+    let a5 = m.push_vert(vec3(-hx, hy, hz), vec3(0.0f32, 1.0f32, 0.0f32), 0.0f32, 0.0f32)
+    let b5 = m.push_vert(vec3(hx, hy, hz), vec3(0.0f32, 1.0f32, 0.0f32), 1.0f32, 0.0f32)
+    let c5 = m.push_vert(vec3(hx, hy, -hz), vec3(0.0f32, 1.0f32, 0.0f32), 1.0f32, 1.0f32)
+    let d5 = m.push_vert(vec3(-hx, hy, -hz), vec3(0.0f32, 1.0f32, 0.0f32), 0.0f32, 1.0f32)
+    m.push_quad(a5, b5, c5, d5)
+
+    // -Y
+    let a6 = m.push_vert(vec3(-hx, -hy, -hz), vec3(0.0f32, -1.0f32, 0.0f32), 0.0f32, 0.0f32)
+    let b6 = m.push_vert(vec3(hx, -hy, -hz), vec3(0.0f32, -1.0f32, 0.0f32), 1.0f32, 0.0f32)
+    let c6 = m.push_vert(vec3(hx, -hy, hz), vec3(0.0f32, -1.0f32, 0.0f32), 1.0f32, 1.0f32)
+    let d6 = m.push_vert(vec3(-hx, -hy, hz), vec3(0.0f32, -1.0f32, 0.0f32), 0.0f32, 1.0f32)
+    m.push_quad(a6, b6, c6, d6)
+
+    m
+}
+
+priv fn build_plane(w: f32, h: f32, seg_x: u64, seg_y: u64, y_off: f32, rot_neg_x: bool) -> MeshBuf {
+    let m = MeshBuf.new()
+    let cols = seg_x + 1u64
+    for iy in 0u64..(seg_y + 1u64) {
+        let fy = iy.to_f32() / seg_y.to_f32()
+        let py = (0.5f32 - fy) * h + y_off
+        let v = 1.0f32 - fy
+        for ix in 0u64..cols {
+            let fx = ix.to_f32() / seg_x.to_f32()
+            let px = (fx - 0.5f32) * w
+            let u = fx
+            if rot_neg_x {
+                m.push_vert(vec3(px, 0.0f32, -py), vec3(0.0f32, 1.0f32, 0.0f32), u, v)
+            } else {
+                m.push_vert(vec3(px, py, 0.0f32), vec3(0.0f32, 0.0f32, 1.0f32), u, v)
+            }
+        }
+    }
+    for iy in 0u64..seg_y {
+        for ix in 0u64..seg_x {
+            let a = (iy * cols + ix).to_u32()
+            let b = ((iy + 1u64) * cols + ix).to_u32()
+            let c = ((iy + 1u64) * cols + ix + 1u64).to_u32()
+            let d = (iy * cols + ix + 1u64).to_u32()
+            m.push_quad(a, b, c, d)
+        }
+    }
+    m
+}
+
+priv fn build_sphere(radius: f32, w_seg: u64, h_seg: u64) -> MeshBuf {
+    let m = MeshBuf.new()
+    let cols = w_seg + 1u64
+    for iy in 0u64..(h_seg + 1u64) {
+        let v = iy.to_f32() / h_seg.to_f32()
+        let theta = v * PI
+        let (st, ct) = std.f32.sin_cos(theta)
+        for ix in 0u64..cols {
+            let u = ix.to_f32() / w_seg.to_f32()
+            let phi = u * TAU
+            let (sp, cp) = std.f32.sin_cos(phi)
+            let nx = -cp * st
+            let ny = ct
+            let nz = sp * st
+            m.push_vert(vec3(nx * radius, ny * radius, nz * radius), vec3(nx, ny, nz), u, 1.0f32 - v)
+        }
+    }
+    for iy in 0u64..h_seg {
+        for ix in 0u64..w_seg {
+            let a = (iy * cols + ix + 1u64).to_u32()
+            let b = (iy * cols + ix).to_u32()
+            let c = ((iy + 1u64) * cols + ix).to_u32()
+            let d = ((iy + 1u64) * cols + ix + 1u64).to_u32()
+            if iy != 0u64 { m.push_tri(a, b, d) }
+            if iy != h_seg - 1u64 { m.push_tri(b, c, d) }
+        }
+    }
+    m
+}
+
+priv fn build_torus(radius: f32, tube: f32, rad_seg: u64, tub_seg: u64) -> MeshBuf {
+    let m = MeshBuf.new()
+    let cols = tub_seg + 1u64
+    for j in 0u64..(rad_seg + 1u64) {
+        let v = j.to_f32() / rad_seg.to_f32() * TAU
+        let (sv, cv) = std.f32.sin_cos(v)
+        for i in 0u64..cols {
+            let u = i.to_f32() / tub_seg.to_f32() * TAU
+            let (su, cu) = std.f32.sin_cos(u)
+            let px = (radius + tube * cv) * cu
+            let py = (radius + tube * cv) * su
+            let pz = tube * sv
+            let nx = cv * cu
+            let ny = cv * su
+            let nz = sv
+            m.push_vert(vec3(px, py, pz), vec3(nx, ny, nz), i.to_f32() / tub_seg.to_f32(), j.to_f32() / rad_seg.to_f32())
+        }
+    }
+    for j in 1u64..(rad_seg + 1u64) {
+        for i in 1u64..(tub_seg + 1u64) {
+            let a = (cols * j + i - 1u64).to_u32()
+            let b = (cols * (j - 1u64) + i - 1u64).to_u32()
+            let c = (cols * (j - 1u64) + i).to_u32()
+            let d = (cols * j + i).to_u32()
+            m.push_tri(a, b, d)
+            m.push_tri(b, c, d)
+        }
+    }
+    m
+}
+
+priv fn build_octahedron(r: f32) -> MeshBuf {
+    let m = MeshBuf.new()
+    let pts = [
+        vec3(r, 0.0f32, 0.0f32),
+        vec3(-r, 0.0f32, 0.0f32),
+        vec3(0.0f32, r, 0.0f32),
+        vec3(0.0f32, -r, 0.0f32),
+        vec3(0.0f32, 0.0f32, r),
+        vec3(0.0f32, 0.0f32, -r),
+    ]
+    let faces = [
+        0u64, 2u64, 4u64,
+        0u64, 4u64, 3u64,
+        0u64, 3u64, 5u64,
+        0u64, 5u64, 2u64,
+        1u64, 2u64, 5u64,
+        1u64, 5u64, 3u64,
+        1u64, 3u64, 4u64,
+        1u64, 4u64, 2u64,
+    ]
+    for f in 0u64..8u64 {
+        let p0 = pts[faces[f * 3u64]]
+        let p1 = pts[faces[f * 3u64 + 1u64]]
+        let p2 = pts[faces[f * 3u64 + 2u64]]
+        let n = p1.sub(p0).cross(p2.sub(p0)).norm()
+        let a = m.push_vert(p0, n, 0.0f32, 0.0f32)
+        let b = m.push_vert(p1, n, 1.0f32, 0.0f32)
+        let c = m.push_vert(p2, n, 0.5f32, 1.0f32)
+        m.push_tri(a, b, c)
+    }
+    m
+}
+
+priv fn rot_x_pos_90(v: Vec3) -> Vec3 {
+    vec3(v.x, -v.z, v.y)
+}
+
+priv fn build_cylinder(
+    r_top: f32,
+    r_bot: f32,
+    height: f32,
+    rad_seg: u64,
+    open_ended: bool,
+    y_off: f32,
+    rot_pos_x: bool,
+) -> MeshBuf {
+    let m = MeshBuf.new()
+    let half_h = height * 0.5f32
+    let slope = (r_bot - r_top) / height
+    let cols = rad_seg + 1u64
+
+    // Torso (y = 0 -> top, y = 1 -> bottom, matching Three.js CylinderGeometry UVs)
+    for iy in 0u64..2u64 {
+        let v = iy.to_f32()
+        let py = (0.5f32 - v) * height + y_off
+        let rad = v * (r_bot - r_top) + r_top
+        for ix in 0u64..cols {
+            let u = ix.to_f32() / rad_seg.to_f32()
+            let theta = u * TAU
+            let (st, ct) = std.f32.sin_cos(theta)
+            let p = vec3(rad * st, py, rad * ct)
+            let n = vec3(st, slope, ct).norm()
+            if rot_pos_x {
+                m.push_vert(rot_x_pos_90(p), rot_x_pos_90(n), u, 1.0f32 - v)
+            } else {
+                m.push_vert(p, n, u, 1.0f32 - v)
+            }
+        }
+    }
+    for ix in 0u64..rad_seg {
+        let a = ix.to_u32()
+        let b = (cols + ix).to_u32()
+        let c = (cols + ix + 1u64).to_u32()
+        let d = (ix + 1u64).to_u32()
+        m.push_quad(a, b, c, d)
+    }
+
+    if !open_ended {
+        // Top cap
+        if r_top > 0.0f32 {
+            let py = half_h + y_off
+            let cp = if rot_pos_x { rot_x_pos_90(vec3(0.0f32, py, 0.0f32)) } else { vec3(0.0f32, py, 0.0f32) }
+            let cn = if rot_pos_x { rot_x_pos_90(vec3(0.0f32, 1.0f32, 0.0f32)) } else { vec3(0.0f32, 1.0f32, 0.0f32) }
+            let center = m.push_vert(cp, cn, 0.5f32, 0.5f32)
+            let first = (m.verts.len() / 8u64).to_u32()
+            for ix in 0u64..cols {
+                let u = ix.to_f32() / rad_seg.to_f32()
+                let (st, ct) = std.f32.sin_cos(u * TAU)
+                let vp = vec3(r_top * st, py, r_top * ct)
+                let p = if rot_pos_x { rot_x_pos_90(vp) } else { vp }
+                m.push_vert(p, cn, st * 0.5f32 + 0.5f32, ct * 0.5f32 + 0.5f32)
+            }
+            for ix in 0u64..rad_seg {
+                m.push_tri(center, first + ix.to_u32(), first + ix.to_u32() + 1u32)
+            }
+        }
+        // Bottom cap
+        if r_bot > 0.0f32 {
+            let py = -half_h + y_off
+            let cp = if rot_pos_x { rot_x_pos_90(vec3(0.0f32, py, 0.0f32)) } else { vec3(0.0f32, py, 0.0f32) }
+            let cn = if rot_pos_x { rot_x_pos_90(vec3(0.0f32, -1.0f32, 0.0f32)) } else { vec3(0.0f32, -1.0f32, 0.0f32) }
+            let center = m.push_vert(cp, cn, 0.5f32, 0.5f32)
+            let first = (m.verts.len() / 8u64).to_u32()
+            for ix in 0u64..cols {
+                let u = ix.to_f32() / rad_seg.to_f32()
+                let (st, ct) = std.f32.sin_cos(u * TAU)
+                let vp = vec3(r_bot * st, py, r_bot * ct)
+                let p = if rot_pos_x { rot_x_pos_90(vp) } else { vp }
+                m.push_vert(p, cn, st * 0.5f32 + 0.5f32, -ct * 0.5f32 + 0.5f32)
+            }
+            for ix in 0u64..rad_seg {
+                m.push_tri(center, first + ix.to_u32() + 1u32, first + ix.to_u32())
+            }
+        }
+    }
+    m
+}
+
+/// Chamfered beveled octagonal slab with horizontal top at y = 0 and bottom at y = -h.
+priv fn build_slab(w: f32, d: f32, h: f32, cut: f32, bevel: f32) -> MeshBuf {
+    let m = MeshBuf.new()
+    let bx = w * 0.5f32 - bevel
+    let bz = d * 0.5f32 - bevel
+    let s2 = 0.70710678f32
+    let miter = 2.0f32 - 1.41421356f32
+
+    // 6 rings from bottom to top (2 bevel segments top & bottom)
+    let ys = [
+        -h,
+        -h + bevel * (1.0f32 - s2),
+        -h + bevel,
+        -bevel,
+        -bevel * (1.0f32 - s2),
+        0.0f32,
+    ]
+    let exps = [0.0f32, bevel * s2, bevel, bevel, bevel * s2, 0.0f32]
+    let nys = [-1.0f32, -s2, 0.0f32, 0.0f32, s2, 1.0f32]
+    let nhs = [0.0f32, s2, 1.0f32, 1.0f32, s2, 0.0f32]
+
+    // 8 vertices per ring around XZ (CCW when viewed from +Y)
+    let ring_pts = Vec.with_capacity<Vec3>(48u64)
+    for r in 0u64..6u64 {
+        let e = exps[r]
+        let x = bx + e
+        let z = bz + e
+        let c = cut + e * miter
+        let y = ys[r]
+        ring_pts.push(vec3(x - c, y, z))
+        ring_pts.push(vec3(x, y, z - c))
+        ring_pts.push(vec3(x, y, -z + c))
+        ring_pts.push(vec3(x - c, y, -z))
+        ring_pts.push(vec3(-x + c, y, -z))
+        ring_pts.push(vec3(-x, y, -z + c))
+        ring_pts.push(vec3(-x, y, z - c))
+        ring_pts.push(vec3(-x + c, y, z))
+    }
+
+    // Edge outward XZ normals for each of the 8 faces
+    let edge_nx = [s2, 1.0f32, s2, 0.0f32, -s2, -1.0f32, -s2, 0.0f32]
+    let edge_nz = [s2, 0.0f32, -s2, -1.0f32, -s2, 0.0f32, s2, 1.0f32]
+
+    for r in 0u64..5u64 {
+        let ny0 = nys[r]
+        let nh0 = nhs[r]
+        let ny1 = nys[r + 1u64]
+        let nh1 = nhs[r + 1u64]
+        let v0 = r.to_f32() / 5.0f32
+        let v1 = (r + 1u64).to_f32() / 5.0f32
+        for k in 0u64..8u64 {
+            let kn = (k + 1u64) % 8u64
+            let p00 = ring_pts[r * 8u64 + k]
+            let p01 = ring_pts[r * 8u64 + kn]
+            let p10 = ring_pts[(r + 1u64) * 8u64 + k]
+            let p11 = ring_pts[(r + 1u64) * 8u64 + kn]
+            let n0 = vec3(edge_nx[k] * nh0, ny0, edge_nz[k] * nh0).norm()
+            let n1 = vec3(edge_nx[k] * nh1, ny1, edge_nz[k] * nh1).norm()
+            let i00 = m.push_vert(p00, n0, k.to_f32() / 8.0f32, v0)
+            let i01 = m.push_vert(p01, n0, (k + 1u64).to_f32() / 8.0f32, v0)
+            let i11 = m.push_vert(p11, n1, (k + 1u64).to_f32() / 8.0f32, v1)
+            let i10 = m.push_vert(p10, n1, k.to_f32() / 8.0f32, v1)
+            m.push_quad(i00, i01, i11, i10)
+        }
+    }
+
+    // Top cap (y = 0, normal +Y)
+    let tc = m.push_vert(vec3(0.0f32, 0.0f32, 0.0f32), vec3(0.0f32, 1.0f32, 0.0f32), 0.5f32, 0.5f32)
+    let t0 = (m.verts.len() / 8u64).to_u32()
+    for k in 0u64..8u64 {
+        let p = ring_pts[5u64 * 8u64 + k]
+        m.push_vert(p, vec3(0.0f32, 1.0f32, 0.0f32), p.x / w + 0.5f32, p.z / d + 0.5f32)
+    }
+    for k in 0u64..8u64 {
+        let kn = ((k + 1u64) % 8u64).to_u32()
+        m.push_tri(tc, t0 + k.to_u32(), t0 + kn)
+    }
+
+    // Bottom cap (y = -h, normal -Y)
+    let bc = m.push_vert(vec3(0.0f32, -h, 0.0f32), vec3(0.0f32, -1.0f32, 0.0f32), 0.5f32, 0.5f32)
+    let b0 = (m.verts.len() / 8u64).to_u32()
+    for k in 0u64..8u64 {
+        let p = ring_pts[k]
+        m.push_vert(p, vec3(0.0f32, -1.0f32, 0.0f32), p.x / w + 0.5f32, p.z / d + 0.5f32)
+    }
+    for k in 0u64..8u64 {
+        let kn = ((k + 1u64) % 8u64).to_u32()
+        m.push_tri(bc, b0 + kn, b0 + k.to_u32())
+    }
+    m
+}
+
+priv fn catmull_rom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
+    let t2 = t * t
+    let t3 = t2 * t
+    let x = 0.5f32 * ((2.0f32 * p1.x) + (-p0.x + p2.x) * t + (2.0f32 * p0.x - 5.0f32 * p1.x + 4.0f32 * p2.x - p3.x) * t2 + (-p0.x + 3.0f32 * p1.x - 3.0f32 * p2.x + p3.x) * t3)
+    let y = 0.5f32 * ((2.0f32 * p1.y) + (-p0.y + p2.y) * t + (2.0f32 * p0.y - 5.0f32 * p1.y + 4.0f32 * p2.y - p3.y) * t2 + (-p0.y + 3.0f32 * p1.y - 3.0f32 * p2.y + p3.y) * t3)
+    let z = 0.5f32 * ((2.0f32 * p1.z) + (-p0.z + p2.z) * t + (2.0f32 * p0.z - 5.0f32 * p1.z + 4.0f32 * p2.z - p3.z) * t2 + (-p0.z + 3.0f32 * p1.z - 3.0f32 * p2.z + p3.z) * t3)
+    vec3(x, y, z)
+}
+
+priv fn sample_curve(pts: [Vec3], u: f32) -> Vec3 {
+    let n = pts.len
+    let segs = (n - 1u64).to_f32()
+    let f = clamp_f32(u, 0.0f32, 1.0f32) * segs
+    let idx = f.to_u64()
+    let i1 = if idx >= n - 1u64 { n - 2u64 } else { idx }
+    let t = clamp_f32(f - i1.to_f32(), 0.0f32, 1.0f32)
+    let i0 = if i1 == 0u64 { 0u64 } else { i1 - 1u64 }
+    let i2 = i1 + 1u64
+    let i3 = if i2 + 1u64 >= n { n - 1u64 } else { i2 + 1u64 }
+    catmull_rom(pts[i0], pts[i1], pts[i2], pts[i3], t)
+}
+
+priv fn build_tube(ctrl: [Vec3], tub_seg: u64, radius: f32, rad_seg: u64) -> MeshBuf {
+    let m = MeshBuf.new()
+    let centers = Vec.with_capacity<Vec3>(tub_seg + 1u64)
+    let tangents = Vec.with_capacity<Vec3>(tub_seg + 1u64)
+    for i in 0u64..(tub_seg + 1u64) {
+        let u = i.to_f32() / tub_seg.to_f32()
+        centers.push(sample_curve(ctrl, u))
+    }
+    for i in 0u64..(tub_seg + 1u64) {
+        let t = if i == 0u64 {
+            centers[1u64].sub(centers[0u64]).norm()
+        } else if i == tub_seg {
+            centers[tub_seg].sub(centers[tub_seg - 1u64]).norm()
+        } else {
+            centers[i + 1u64].sub(centers[i - 1u64]).norm()
+        }
+        tangents.push(t)
+    }
+
+    // Parallel-transport Frenet frames
+    let t0 = tangents[0u64]
+    let ref_v = if abs_f32(t0.y) < 0.9f32 { vec3(0.0f32, 1.0f32, 0.0f32) } else { vec3(1.0f32, 0.0f32, 0.0f32) }
+    let normal = t0.cross(ref_v).norm()
+    let binormal = t0.cross(normal).norm()
+    let cols = rad_seg + 1u64
+
+    for i in 0u64..(tub_seg + 1u64) {
+        if i > 0u64 {
+            let axis = tangents[i - 1u64].cross(tangents[i])
+            if axis.length() > 1.0e-5f32 {
+                let q = Quat.from_unit_vectors(tangents[i - 1u64], tangents[i])
+                normal = q.rotate_vec(normal).norm()
+                binormal = tangents[i].cross(normal).norm()
+            }
+        }
+        let u = i.to_f32() / tub_seg.to_f32()
+        let c = centers[i]
+        for j in 0u64..cols {
+            let v = j.to_f32() / rad_seg.to_f32()
+            let (sv, cv) = std.f32.sin_cos(v * TAU)
+            let n = normal.scale(-cv).add(binormal.scale(sv)).norm()
+            let p = c.add(n.scale(radius))
+            m.push_vert(p, n, u, v)
+        }
+    }
+    for i in 0u64..tub_seg {
+        for j in 0u64..rad_seg {
+            let a = (i * cols + j).to_u32()
+            let b = ((i + 1u64) * cols + j).to_u32()
+            let c = ((i + 1u64) * cols + j + 1u64).to_u32()
+            let d = (i * cols + j + 1u64).to_u32()
+            m.push_quad(a, b, c, d)
+        }
+    }
+    m
+}
+
+// --- Static Fixture Collector ---
+
+priv struct FixtureItem {
+    mesh_id: u32,
+    is_led: bool,
+    mat: Mat4,
+    color: Vec3,
+}
+
+priv struct FixtureBag {
+    items: Vec<FixtureItem>,
+}
+
+priv fn FixtureBag.new() -> FixtureBag {
+    FixtureBag { items: Vec.new<FixtureItem>() }
+}
+
+priv fn FixtureBag.add(
+    mut f: FixtureBag,
+    mesh_id: u32,
+    is_led: bool,
+    color: Vec3,
+    pos: Vec3,
+    scl: Vec3,
+    rot_yxz: Vec3,
+) {
+    let q = Quat.from_euler_yxz(rot_yxz.x, rot_yxz.y, rot_yxz.z)
+    let m = Mat4.compose(pos, q, scl)
+    f.items.push(FixtureItem { mesh_id: mesh_id, is_led: is_led, mat: m, color: color })
+}
+
+priv fn FixtureBag.bar(
+    mut f: FixtureBag,
+    hex: u32,
+    pos: Vec3,
+    scl: Vec3,
+    rot_yxz: Vec3,
+    glow: f32,
+) {
+    let is_led = glow > 0.0f32
+    let col = if is_led { hex_lamp(hex, glow) } else { hex_rgb(hex) }
+    f.add(MESH_BOX, is_led, col, pos, scl, rot_yxz)
+}
+
+priv fn write_fixture_bag(f: FixtureBag, slot_rot_y_pi: bool, mut out: std.bytes.Bytes) {
+    let rot_m = if slot_rot_y_pi {
+        Mat4.compose(Vec3.zero(), Quat.from_euler_yxz(0.0f32, PI, 0.0f32), Vec3.one())
+    } else {
+        Mat4.identity()
+    }
+    // Group by (mesh_id, is_led) across all used mesh ids (0..25)
+    let batch_count: u32 = 0u32
+    let body = std.bytes.Bytes.new()
+    for mid in 0u32..25u32 {
+        for pass in 0u32..2u32 {
+            let want_led = pass == 1u32
+            let cnt: u32 = 0u32
+            for i in 0u64..f.items.len() {
+                if f.items[i].mesh_id == mid && f.items[i].is_led == want_led {
+                    cnt = cnt + 1u32
+                }
+            }
+            if cnt == 0u32 { continue }
+            batch_count = batch_count + 1u32
+            push_u32_le(mut body, mid)
+            push_u32_le(mut body, pass) // 0 = paint, 1 = led
+            push_u32_le(mut body, cnt)
+            for i in 0u64..f.items.len() {
+                let it = f.items[i]
+                if it.mesh_id == mid && it.is_led == want_led {
+                    let wm = if slot_rot_y_pi { rot_m.mul(it.mat) } else { it.mat }
+                    for k in 0u64..16u64 {
+                        push_f32_le(mut body, wm.m[k])
+                    }
+                    push_f32_le(mut body, it.color.x)
+                    push_f32_le(mut body, it.color.y)
+                    push_f32_le(mut body, it.color.z)
+                }
+            }
+        }
+    }
+    push_u32_le(mut out, batch_count)
+    out.push_bytes(body.view_of())
+}
+
+priv fn add_deck_rails(mut f: FixtureBag) {
+    let frame = 0x24253Eu32
+    let graphite = 0x151326u32
+    let bevel = 0x535779u32
+    let zrot = Vec3.zero()
+
+    let signs = [-1.0f32, 1.0f32]
+    for si in 0u64..2u64 {
+        let s = signs[si]
+        let color = if si == 1u64 { COL_TEAM0 } else { COL_TEAM1 }
+        for ki in 0u64..2u64 {
+            let k = signs[ki]
+            let x = k * (HALF + 0.139f32)
+            let z = s * HALF
+            f.bar(graphite, vec3(x, -0.126f32, z), vec3(0.4f32, 0.28f32, HALF), zrot, 0.0f32)
+            f.bar(color, vec3(x - 0.09f32 * k, 0.026f32, z), vec3(0.044f32, 0.035f32, HALF - 0.06f32), zrot, 2.7f32)
+            f.bar(color, vec3(x + 0.19f32 * k, -0.397f32, z), vec3(0.095f32, 0.077f32, HALF - 0.07f32), zrot, 1.9f32)
+            for i in 0u64..5u64 {
+                let depth = s * (i.to_f32() + 0.5f32) * STEP
+                f.bar(frame, vec3(x + 0.066f32 * k, 0.007f32, depth), vec3(0.236f32, 0.089f32, 1.48f32), zrot, 0.0f32)
+                f.bar(bevel, vec3(x + 0.177f32 * k, 0.045f32, depth), vec3(0.033f32, 0.036f32, 1.29f32), zrot, 0.0f32)
+                f.bar(color, vec3(x + 0.047f32 * k, 0.063f32, depth), vec3(0.05f32, 0.02f32, 0.67f32), zrot, 1.25f32)
+                f.bar(color, vec3(x + 0.211f32 * k, -0.104f32, depth), vec3(0.02f32, 0.026f32, 1.28f32), zrot, 0.5f32)
+                for j in -1i64..2i64 {
+                    f.bar(
+                        bevel,
+                        vec3(x + 0.083f32 * k, 0.061f32, depth + 0.531f32 + j.to_f32() * 0.069f32),
+                        vec3(0.144f32, 0.015f32, 0.035f32),
+                        vec3(0.0f32, 0.54f32 * k, 0.0f32),
+                        0.0f32,
+                    )
+                }
+            }
+        }
+        let z = s * (HALF * 2.0f32 + 0.125f32)
+        f.bar(graphite, vec3(0.0f32, -0.174f32, z), vec3(HALF * 2.0f32 + 0.63f32, 0.38f32, 0.31f32), zrot, 0.0f32)
+        f.bar(color, vec3(0.0f32, 0.025f32, z - s * 0.087f32), vec3(HALF * 2.0f32 + 0.1f32, 0.034f32, 0.03f32), zrot, 2.56f32)
+        for i in -2i64..3i64 {
+            let x = i.to_f32() * STEP
+            f.bar(frame, vec3(x, -0.09f32, z + s * 0.063f32), vec3(1.476f32, 0.229f32, 0.17f32), zrot, 0.0f32)
+            f.bar(color, vec3(x, -0.23f32, z + s * 0.157f32), vec3(1.25f32, 0.036f32, 0.017f32), zrot, 0.95f32)
+            f.bar(color, vec3(x, -0.082f32, z + s * 0.166f32), vec3(0.48f32, 0.03f32, 0.029f32), zrot, 1.25f32)
+            f.bar(bevel, vec3(x, 0.032f32, z + s * 0.057f32), vec3(0.78f32, 0.014f32, 0.021f32), zrot, 0.0f32)
+            for ki in 0u64..2u64 {
+                let k = signs[ki]
+                for j in 0u64..3u64 {
+                    f.bar(
+                        color,
+                        vec3(x + k * (0.53f32 + 0.056f32 * j.to_f32()), -0.091f32, z + s * 0.17f32),
+                        vec3(0.026f32, 0.076f32, 0.02f32),
+                        vec3(0.0f32, 0.0f32, k * -0.45f32),
+                        0.39f32,
+                    )
+                }
+            }
+        }
+        f.bar(color, vec3(0.0f32, -0.46f32, z + s * 0.122f32), vec3(HALF * 2.0f32 - 0.13f32, 0.055f32, 0.055f32), zrot, 1.38f32)
+        let sx = s * (HALF + 0.234f32)
+        f.bar(frame, vec3(sx, 0.068f32, 0.0f32), vec3(0.57f32, 0.16f32, 0.63f32), zrot, 0.0f32)
+        f.bar(COL_GOLD, vec3(sx, 0.157f32, 0.0f32), vec3(0.3f32, 0.029f32, 0.3f32), vec3(0.0f32, 0.785f32, 0.0f32), 2.95f32)
+        f.bar(0xFFF6BFu32, vec3(sx, 0.183f32, 0.0f32), vec3(0.14f32, 0.02f32, 0.14f32), vec3(0.0f32, 0.785f32, 0.0f32), 3.2f32)
+    }
+    f.bar(0x401827u32, vec3(0.0f32, 0.057f32, 0.0f32), vec3(HALF * 2.0f32 + 0.43f32, 0.079f32, 0.218f32), zrot, 0.0f32)
+    f.bar(COL_GOLD, vec3(0.0f32, 0.105f32, 0.0f32), vec3(HALF * 2.0f32 + 0.43f32, 0.03f32, 0.15f32), zrot, 2.0f32)
+    f.bar(0xFFF0A6u32, vec3(0.0f32, 0.119f32, 0.0f32), vec3(HALF * 2.0f32 + 0.43f32, 0.045f32, 0.052f32), zrot, 3.1f32)
+    for i in -13i64..14i64 {
+        for si in 0u64..2u64 {
+            let s = signs[si]
+            f.bar(
+                0xFFDE55u32,
+                vec3(i.to_f32() * 0.283f32, 0.11f32, 0.081f32 * s),
+                vec3(0.082f32, 0.034f32, 0.056f32),
+                vec3(0.0f32, 0.62f32 * s, 0.0f32),
+                1.88f32,
+            )
+        }
+    }
+}
+
+priv fn spk_pos(s: f32, x: f32, y: f32, z: f32, sa: f32, ca: f32, sc: f32, dx: f32, dy: f32, dz: f32) -> Vec3 {
+    vec3(
+        s * x + (dx * ca + dz * sa) * sc,
+        y + (dy + dz * 0.32f32) * sc,
+        z + (-dx * sa + dz * ca) * sc,
+    )
+}
+
+priv fn write_venue_slot(slot: u8, mut out: std.bytes.Bytes) {
+    let t0 = if slot == 1u8 { COL_TEAM1 } else { COL_TEAM0 }
+    let t1 = if slot == 1u8 { COL_TEAM0 } else { COL_TEAM1 }
+    let flip = slot == 1u8
+    let rot_m = if flip {
+        Mat4.compose(Vec3.zero(), Quat.from_euler_yxz(0.0f32, PI, 0.0f32), Vec3.one())
+    } else {
+        Mat4.identity()
+    }
+    let f = FixtureBag.new()
+    let zrot = Vec3.zero()
+    let signs = [-1.0f32, 1.0f32]
+
+    // 1. EQ Towers (54 instances)
+    let eq_buf = std.bytes.Bytes.new()
+    push_u32_le(mut eq_buf, 54u32)
+    for si in 0u64..2u64 {
+        let s = signs[si]
+        for i in 0u64..27u64 {
+            let k = i % 9u64
+            let front = i >= 18u64
+            let z = if front {
+                2.96f32 + (i - 18u64).to_f32() * 0.704f32
+            } else {
+                -11.32f32 + i.to_f32() * 0.743f32 + (if i > 8u64 { 0.97f32 } else { 0.0f32 })
+            }
+            let x = s * (if front {
+                6.88f32
+            } else if i < 9u64 {
+                8.02f32 + 0.084f32 * k.to_f32()
+            } else {
+                7.69f32 - 0.089f32 * k.to_f32()
+            })
+            let y = if front { -0.4f32 } else { -0.83f32 }
+            let col_hex = if i < 9u64 { t1 } else if i < 18u64 { 0x854BFFu32 } else { t0 }
+            let col = hex_rgb(col_hex)
+            let m = if flip { rot_m.mul(Mat4.translation(x, y, z)) } else { Mat4.translation(x, y, z) }
+            for e in 0u64..16u64 { push_f32_le(mut eq_buf, m.m[e]) }
+            push_f32_le(mut eq_buf, col.x)
+            push_f32_le(mut eq_buf, col.y)
+            push_f32_le(mut eq_buf, col.z)
+            push_f32_le(mut eq_buf, i.to_f32() * 0.73f32 + s * 0.31f32)
+            let band = ((i * 5u64 + (if si == 1u64 { 2u64 } else { 0u64 })) % 12u64).to_f32()
+            push_f32_le(mut eq_buf, band)
+
+            if k == 4u64 {
+                f.bar(0x111124u32, vec3(x, -3.74f32, z), vec3(1.25f32, 0.58f32, 6.7f32), zrot, 0.0f32)
+                f.bar(col_hex, vec3(x - s * 0.654f32, -3.65f32, z), vec3(0.04f32, 0.06f32, 6.64f32), zrot, 1.8f32)
+            }
+        }
+    }
+
+    // 2. Speaker Rigs & Catwalk Tracks
+    let spk_x = [5.93f32, 5.68f32, 5.85f32]
+    let spk_y = [-0.32f32, -1.34f32, -1.77f32]
+    let spk_z = [-8.31f32, 0.07f32, 6.01f32]
+    let spk_s = [1.14f32, 0.93f32, 1.04f32]
+    let ring_radii = [0.49f32, 0.58f32, 0.67f32, 0.79f32, 0.96f32]
+
+    let meter_buf = std.bytes.Bytes.new()
+    push_u32_le(mut meter_buf, 6u32)
+
+    for si in 0u64..2u64 {
+        let s = signs[si]
+        for idx in 0u64..3u64 {
+            let x = spk_x[idx]
+            let y = spk_y[idx]
+            let z = spk_z[idx]
+            let sc = spk_s[idx]
+            let a = -s * 0.58f32
+            let (sa, ca) = std.f32.sin_cos(a)
+            let neon = if z < 0.0f32 { t1 } else if z < 1.0f32 { 0x9754FFu32 } else { t0 }
+            let rot = vec3(-0.32f32, a, 0.0f32)
+            let sz = vec3(sc, sc, sc)
+
+            let p_meter = vec3(s * x + (0.437f32 * sa) * sc, y + (0.437f32 * 0.32f32) * sc, z + (0.437f32 * ca) * sc)
+            let q_rot = Quat.from_euler_yxz(rot.x, rot.y, rot.z)
+            let m_meter = if flip { rot_m.mul(Mat4.compose(p_meter, q_rot, sz)) } else { Mat4.compose(p_meter, q_rot, sz) }
+            let c_meter = hex_lamp(neon, 1.25f32)
+            for e in 0u64..16u64 { push_f32_le(mut meter_buf, m_meter.m[e]) }
+            push_f32_le(mut meter_buf, c_meter.x)
+            push_f32_le(mut meter_buf, c_meter.y)
+            push_f32_le(mut meter_buf, c_meter.z)
+
+            f.bar(0x17162Bu32, spk_pos(s, x, y, z, sa, ca, sc, 0.0f32, 0.0f32, -0.65f32), vec3(2.42f32 * sc, 2.44f32 * sc, 1.38f32 * sc), rot, 0.0f32)
+            f.bar(0x0D0D1Cu32, spk_pos(s, x, y, z, sa, ca, sc, 0.0f32, 0.0f32, -0.12f32), vec3(2.21f32 * sc, 2.22f32 * sc, 0.59f32 * sc), rot, 0.0f32)
+            f.add(MESH_SPEAKER_CONE, false, hex_rgb(0x434164u32), spk_pos(s, x, y, z, sa, ca, sc, 0.0f32, 0.0f32, 0.18f32), sz, rot)
+            f.add(MESH_SPEAKER_CONE, false, hex_rgb(0x121125u32), spk_pos(s, x, y, z, sa, ca, sc, 0.0f32, 0.0f32, 0.24f32), sz.scale(0.84f32), rot)
+            f.add(MESH_SPEAKER_CAP, false, hex_rgb(0x22213Cu32), spk_pos(s, x, y, z, sa, ca, sc, 0.0f32, 0.0f32, 0.34f32), vec3(sc, sc, sc * 0.52f32), rot)
+            f.add(MESH_TORUS_THIN, true, hex_lamp(neon, 0.64f32), spk_pos(s, x, y, z, sa, ca, sc, 0.0f32, 0.0f32, 0.33f32), sz.scale(0.885f32), rot)
+            f.add(MESH_TORUS_THIN, true, hex_lamp(neon, 1.47f32), spk_pos(s, x, y, z, sa, ca, sc, 0.0f32, 0.0f32, 0.43f32), sz.scale(0.36f32), rot)
+            for ri in 0u64..5u64 {
+                let r = ring_radii[ri]
+                let rcol = if r > 0.93f32 { 0x353450u32 } else { 0x21213Au32 }
+                f.add(MESH_TORUS_THICK, false, hex_rgb(rcol), spk_pos(s, x, y, z, sa, ca, sc, 0.0f32, 0.0f32, 0.379f32), sz.scale(r), rot)
+            }
+            for ki in 0u64..2u64 {
+                let k = signs[ki]
+                for ji in 0u64..2u64 {
+                    let j = signs[ji]
+                    f.add(MESH_SPEAKER_RIVET, false, hex_rgb(0xA1A4C0u32), spk_pos(s, x, y, z, sa, ca, sc, k * 0.99f32, j * 0.99f32, 0.197f32), sz, rot)
+                }
+                f.bar(0x363658u32, spk_pos(s, x, y, z, sa, ca, sc, k * 1.17f32, 0.0f32, 0.049f32), vec3(0.12f32, 2.31f32 * sc, 0.186f32), rot, 0.0f32)
+                f.bar(0x393858u32, spk_pos(s, x, y, z, sa, ca, sc, 0.0f32, k * 1.16f32, 0.042f32), vec3(2.39f32 * sc, 0.116f32, 0.185f32), rot, 0.0f32)
+                f.bar(neon, spk_pos(s, x, y, z, sa, ca, sc, k * 1.127f32, 0.0f32, 0.131f32), vec3(0.026f32, 1.77f32 * sc, 0.052f32), rot, 0.93f32)
+                for ii in 0u64..3u64 {
+                    f.bar(
+                        0x9396BCu32,
+                        spk_pos(s, x, y, z, sa, ca, sc, k * (0.94f32 - ii.to_f32() * 0.108f32), -0.96f32, 0.19f32),
+                        vec3(0.04f32, 0.145f32, 0.06f32),
+                        vec3(-0.32f32, a, 0.38f32),
+                        0.0f32,
+                    )
+                }
+            }
+        }
+        // Catwalk tracks
+        f.bar(0x141228u32, vec3(s * 4.73f32, -2.63f32, 0.0f32), vec3(0.76f32, 0.4f32, 21.0f32), zrot, 0.0f32)
+        for ki in 0u64..2u64 {
+            let k = signs[ki]
+            let c_trk = if k < 0.0f32 { t1 } else { t0 }
+            f.bar(c_trk, vec3(s * 4.47f32, -2.27f32, k * 5.36f32), vec3(0.037f32, 0.045f32, 10.67f32), zrot, 0.95f32)
+            f.bar(0x62588Fu32, vec3(s * 4.77f32, -2.38f32, k * 5.36f32), vec3(0.19f32, 0.04f32, 10.67f32), zrot, 0.0f32)
+        }
+        for i in 0u64..27u64 {
+            f.bar(0x655989u32, vec3(s * 4.74f32, -2.36f32, i.to_f32() * 0.71f32 - 9.18f32), vec3(0.77f32, 0.02f32, 0.07f32), zrot, 0.0f32)
+        }
+    }
+
+    // 3. Spotlight housings & emitters
+    let bx = [4.65f32, 4.66f32, 6.46f32, 5.65f32, 4.76f32, 4.76f32, 9.26f32]
+    let by = [-0.27f32, -0.27f32, 1.67f32, -2.25f32, -1.8f32, -1.8f32, -0.84f32]
+    let bz = [-8.37f32, -8.41f32, -8.59f32, -3.7f32, 2.45f32, 5.14f32, -4.24f32]
+    let bt = [t1, 0x7E44FFu32, 0xA288FFu32, 0x944BFFu32, 0x0F82FFu32, t0, 0xA082FFu32]
+    for si in 0u64..2u64 {
+        let s = signs[si]
+        for i in 0u64..7u64 {
+            let p = vec3(s * bx[i], by[i], bz[i])
+            f.add(MESH_SPOT_EMIT, true, hex_lamp(bt[i], 4.1f32), p, Vec3.one(), zrot)
+            f.bar(0x302E51u32, vec3(p.x, p.y - 0.33f32, p.z), vec3(0.51f32, 0.58f32, 0.62f32), zrot, 0.0f32)
+        }
+    }
+
+    // Write venue fixture batches, then EQ towers, then Speaker VU meters
+    write_fixture_bag(f, flip, mut out)
+    out.push_bytes(eq_buf.view_of())
+    out.push_bytes(meter_buf.view_of())
+}
+
+@overflow(wrap)
+priv fn lcg_next(mut state: u64) -> f32 {
+    state = state * 6364136223846793005u64 + 1442695040888963407u64
+    ((state >> 40u64) & 0xFFFFFFu64).to_f32() / 16777216.0f32
+}
+
+/// Builds all procedural meshes + static deck/venue instance tables into a single binary blob.
+pub fn build_static_scene_blob(mut out: std.bytes.Bytes) {
+    // 1. 25 Procedural PNU meshes
+    push_u32_le(mut out, 25u32)
+    build_slab(1.51f32, 1.51f32, 0.22f32, 0.09f32, 0.019f32).write_to(MESH_TILE_SLAB, mut out)
+    build_slab(HALF * 2.0f32 + 0.62f32, HALF * 4.0f32 + 0.57f32, 0.54f32, 0.23f32, 0.041f32).write_to(MESH_PLINTH_SLAB, mut out)
+    build_slab(1.46f32, 0.29f32, 0.14f32, 0.09f32, 0.026f32).write_to(MESH_BARRIER_CASING, mut out)
+    build_box(1.0f32, 1.0f32, 1.0f32).write_to(MESH_BOX, mut out)
+    build_plane(1.0f32, 1.0f32, 1u64, 1u64, 0.0f32, false).write_to(MESH_PLANE_XY, mut out)
+    build_plane(1.0f32, 1.0f32, 1u64, 1u64, 0.0f32, true).write_to(MESH_PLANE_XZ, mut out)
+    build_sphere(1.0f32, 20u64, 14u64).write_to(MESH_SPHERE, mut out)
+    build_torus(1.0f32, 0.023f32, 6u64, 56u64).write_to(MESH_TORUS_THIN, mut out)
+    build_torus(1.0f32, 0.043f32, 6u64, 48u64).write_to(MESH_TORUS_THICK, mut out)
+    build_octahedron(1.0f32).write_to(MESH_OCTAHEDRON, mut out)
+    build_plane(1.5f32, 1.37f32, 20u64, 4u64, 0.69f32, false).write_to(MESH_SHIELD_SURFACE, mut out)
+    build_cylinder(0.53f32, 0.64f32, 1.0f32, 36u64, true, 0.5f32, false).write_to(MESH_COLUMN, mut out)
+    build_cylinder(0.006f32, 1.0f32, 1.0f32, 12u64, true, 0.5f32, true).write_to(MESH_CONE_Z, mut out)
+    build_cylinder(0.81f32, 1.0f32, 1.0f32, 12u64, false, 0.5f32, true).write_to(MESH_BEAM_CORE_Z, mut out)
+    build_plane(1.0f32, 1.0f32, 42u64, 1u64, 0.5f32, false).write_to(MESH_PRESSURE_FRONT, mut out)
+
+    let arc_pts = Vec.with_capacity<Vec3>(13u64)
+    for i in 0u64..13u64 {
+        let a = (i.to_f32() - 6.0f32) * 0.205f32
+        let (sa, ca) = std.f32.sin_cos(a)
+        arc_pts.push(vec3(sa * 0.78f32, 0.04f32 + 0.19f32 * ca, 0.96f32 * (1.0f32 - ca)))
+    }
+    build_tube(arc_pts.view_of(), 26u64, 0.027f32, 7u64).write_to(MESH_WAVE_ARC, mut out)
+
+    let helix_pts = Vec.with_capacity<Vec3>(48u64)
+    for i in 0u64..48u64 {
+        let t = i.to_f32() / 47.0f32
+        let (st, ct) = std.f32.sin_cos(13.0f32 * t)
+        helix_pts.push(vec3(0.211f32 * ct, 0.211f32 * st, t))
+    }
+    build_tube(helix_pts.view_of(), 54u64, 0.011f32, 5u64).write_to(MESH_HELIX, mut out)
+
+    build_cylinder(19.0f32, 12.0f32, 13.0f32, 96u64, true, 0.0f32, false).write_to(MESH_AUDIENCE_BOWL, mut out)
+    build_box(0.61f32, 6.0f32, 0.68f32).write_to(MESH_EQ_BAR, mut out)
+    build_plane(2.04f32, 2.04f32, 10u64, 10u64, 0.0f32, false).write_to(MESH_SPEAKER_METER, mut out)
+    build_cylinder(0.86f32, 1.0f32, 0.32f32, 36u64, false, 0.0f32, true).write_to(MESH_SPEAKER_CONE, mut out)
+    build_sphere(0.34f32, 24u64, 12u64).write_to(MESH_SPEAKER_CAP, mut out)
+    build_cylinder(0.055f32, 0.055f32, 0.047f32, 6u64, false, 0.0f32, true).write_to(MESH_SPEAKER_RIVET, mut out)
+    build_cylinder(1.0f32, 0.069f32, 1.0f32, 24u64, true, 0.5f32, false).write_to(MESH_SPOT_BEAM, mut out)
+    build_sphere(0.17f32, 12u64, 8u64).write_to(MESH_SPOT_EMIT, mut out)
+
+    // 2. 50 Deck Tile Matrices
+    push_u32_le(mut out, 50u32)
+    for i in 0u64..50u64 {
+        let (wx, wz) = grid_to_world((i % 5u64).to_f32(), (i / 5u64).to_f32())
+        let m = Mat4.translation(wx, FLOOR, wz)
+        for e in 0u64..16u64 { push_f32_le(mut out, m.m[e]) }
+    }
+
+    // 3. Static Deck Fixtures (plinth + rails + gold center seam)
+    let deck_f = FixtureBag.new()
+    deck_f.add(MESH_PLINTH_SLAB, false, hex_rgb(0x100F23u32), vec3(0.0f32, -0.12f32, 0.0f32), Vec3.one(), Vec3.zero())
+    add_deck_rails(mut deck_f)
+    write_fixture_bag(deck_f, false, mut out)
+
+    // 4. Venue Slot 0 and Slot 1
+    write_venue_slot(0u8, mut out)
+    write_venue_slot(1u8, mut out)
+
+    // 5. 760 Floating Air Motes (deterministic positions)
+    push_u32_le(mut out, 760u32)
+    let rng: u64 = 0x517C_C1B7_2722_0A95u64
+    for i in 0u64..760u64 {
+        let side = if (i % 2u64) == 1u64 { 1.0f32 } else { -1.0f32 }
+        let px = side * (4.35f32 + lcg_next(mut rng) * 8.0f32)
+        let py = lcg_next(mut rng) * 12.0f32 - 5.0f32
+        let pz = lcg_next(mut rng) * 24.0f32 - 16.0f32
+        push_f32_le(mut out, px)
+        push_f32_le(mut out, py)
+        push_f32_le(mut out, pz)
+    }
+}

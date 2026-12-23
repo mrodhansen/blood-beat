@@ -12,11 +12,11 @@ test:
 	$(BLOOD) test
 
 wasm:
-	$(BLOOD) build beatblood_wasm --target wasm32-unknown-unknown --emit cdylib -o web/beatblood.wasm
+	$(BLOOD) build beatblood_wasm --target wasm32-unknown-unknown --emit cdylib --opt=3 -o web/beatblood.wasm
 
 server:
 	mkdir -p dist
-	$(BLOOD) build beatblood_server.main -o dist/beatblood-server
+	$(BLOOD) build beatblood_server.main --opt=3 -o dist/beatblood-server
 
 serve: wasm server
 	PORT=$${PORT:-8787} WEB_DIR=web ./dist/beatblood-server

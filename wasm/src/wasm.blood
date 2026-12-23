@@ -23,8 +23,23 @@ priv fn unpack_state(data: [u8]) -> beatblood_core.MatchState fails { bind.TooLa
     st
 }
 
-/// Initializes a new MatchState and writes packed binary state into `out_state` and JSON snapshot into `out_json`.
-/// Returns `out_state_len` (> 0) on success, writes `out_json_len`, or returns negative on error/buffer too small.
+priv fn pack_render_out(w: beatblood_render3d.RenderWorld, mut dst: [u8]) -> i32 {
+    let packed = Vec.new<u8>()
+    w.pack(mut packed.items)
+    copy_slice_out(packed.view_of(), mut dst)
+}
+
+priv fn unpack_render(data: [u8]) -> beatblood_render3d.RenderWorld fails { bind.TooLarge, std.Malformed } {
+    let r = bind.reader(data)?
+    let w: beatblood_render3d.RenderWorld = bind.Pack.unpack(data, mut r)?
+    bind.finished(data, r)?
+    w
+}
+
+// =========================================================================
+// Core Game Simulation Exports
+// =========================================================================
+
 @export("bb_new_match")
 pub fn bb_new_match(
     mode: u32,
@@ -56,7 +71,6 @@ pub fn bb_new_match(
     pack_state_out(st, mut out_state)
 }
 
-/// Applies a player action wire code to the packed MatchState, returning updated packed state + JSON.
 @export("bb_apply_action")
 pub fn bb_apply_action(
     in_state: [u8],
@@ -85,7 +99,6 @@ pub fn bb_apply_action(
     pack_state_out(st, mut out_state)
 }
 
-/// Advances the packed MatchState by `dt_ms` milliseconds, returning updated packed state + JSON.
 @export("bb_tick")
 pub fn bb_tick(
     in_state: [u8],
@@ -111,7 +124,6 @@ pub fn bb_tick(
     pack_state_out(st, mut out_state)
 }
 
-/// Snapshots the packed MatchState to JSON without advancing time.
 @export("bb_snapshot")
 pub fn bb_snapshot(
     in_state: [u8],
@@ -125,4 +137,212 @@ pub fn bb_snapshot(
     let jbuf = std.bytes.Bytes.new()
     st.write_json(mut jbuf)
     copy_slice_out(jbuf.view_of(), mut out_json)
+}
+
+// =========================================================================
+// Pure Blood 3D Graphics Engine Exports
+// =========================================================================
+
+@export("bb_render_new")
+pub fn bb_render_new(mut out_render: [u8]) -> i32 {
+    let w = beatblood_render3d.RenderWorld.new()
+    pack_render_out(w, mut out_render)
+}
+
+@export("bb_build_static_scene")
+pub fn bb_build_static_scene(mut out_blob: [u8]) -> i32 {
+    let blob = std.bytes.Bytes.new()
+    beatblood_render3d.build_static_scene_blob(mut blob)
+    copy_slice_out(blob.view_of(), mut out_blob)
+}
+
+@export("bb_render_load_glb")
+pub fn bb_render_load_glb(
+    in_render: [u8],
+    char_id: u32,
+    glb_bytes: [u8],
+    mut out_render: [u8],
+    mut out_meshes: [u8],
+    mut out_meshes_len: u32,
+) -> i32 {
+    let w_opt = try { Option.Some(unpack_render(in_render)?) } catch {
+        bind.TooLarge { .. } => Option<beatblood_render3d.RenderWorld>.None,
+        std.Malformed { .. } => Option<beatblood_render3d.RenderWorld>.None,
+    }
+    let .Some(w) = move w_opt else { return -1 }
+    if char_id > 2u32 { return -3 }
+
+    let mbuf = std.bytes.Bytes.new()
+    let base_slot = 100u32 + char_id * 30u32
+    let skel_opt = try {
+        Option.Some(beatblood_render3d.parse_fighter_glb(glb_bytes, base_slot, mut mbuf)?)
+    } catch {
+        std.Malformed { .. } => Option<beatblood_render3d.FighterSkeleton>.None,
+    }
+    let .Some(skel) = move skel_opt else { return -4 }
+    w.skeletons[char_id.to_u64()] = move skel
+
+    let mn = copy_slice_out(mbuf.view_of(), mut out_meshes)
+    if mn < 0 {
+        out_meshes_len = (-mn).to_u32()
+        return -2
+    }
+    out_meshes_len = mn.to_u32()
+    pack_render_out(w, mut out_render)
+}
+
+@export("bb_render_set_perspective")
+pub fn bb_render_set_perspective(
+    in_render: [u8],
+    slot: u32,
+    mut out_render: [u8],
+) -> i32 {
+    let w_opt = try { Option.Some(unpack_render(in_render)?) } catch {
+        bind.TooLarge { .. } => Option<beatblood_render3d.RenderWorld>.None,
+        std.Malformed { .. } => Option<beatblood_render3d.RenderWorld>.None,
+    }
+    let .Some(w) = move w_opt else { return -1 }
+    w.set_perspective(slot.to_u8())
+    pack_render_out(w, mut out_render)
+}
+
+@export("bb_render_events_packed")
+pub fn bb_render_events_packed(
+    in_render: [u8],
+    in_match: [u8],
+    mut out_render: [u8],
+) -> i32 {
+    let w_opt = try { Option.Some(unpack_render(in_render)?) } catch {
+        bind.TooLarge { .. } => Option<beatblood_render3d.RenderWorld>.None,
+        std.Malformed { .. } => Option<beatblood_render3d.RenderWorld>.None,
+    }
+    let .Some(w) = move w_opt else { return -1 }
+    let st_opt = try { Option.Some(unpack_state(in_match)?) } catch {
+        bind.TooLarge { .. } => Option<beatblood_core.MatchState>.None,
+        std.Malformed { .. } => Option<beatblood_core.MatchState>.None,
+    }
+    let .Some(st) = move st_opt else { return -2 }
+    let snap = beatblood_render3d.snapshot_from_match(st)
+    w.process_events(snap.events.view_of(), snap.players.view_of())
+    pack_render_out(w, mut out_render)
+}
+
+@export("bb_render_events_json")
+pub fn bb_render_events_json(
+    in_render: [u8],
+    in_json: [u8],
+    ev_skip: u32,
+    mut out_render: [u8],
+) -> i32 {
+    let w_opt = try { Option.Some(unpack_render(in_render)?) } catch {
+        bind.TooLarge { .. } => Option<beatblood_render3d.RenderWorld>.None,
+        std.Malformed { .. } => Option<beatblood_render3d.RenderWorld>.None,
+    }
+    let .Some(w) = move w_opt else { return -1 }
+    let snap_opt = try {
+        Option.Some(beatblood_render3d.snapshot_from_json(in_json, ev_skip.to_u64())?)
+    } catch {
+        std.Malformed { .. } => Option<beatblood_render3d.ArenaSnapshot>.None,
+    }
+    let .Some(snap) = move snap_opt else { return -2 }
+    w.process_events(snap.events.view_of(), snap.players.view_of())
+    pack_render_out(w, mut out_render)
+}
+
+@export("bb_render_arena")
+pub fn bb_render_arena(
+    in_render: [u8],
+    in_match: [u8],
+    dt: f32,
+    aspect: f32,
+    mut out_render: [u8],
+    mut out_frame: [u8],
+    mut out_frame_len: u32,
+) -> i32 {
+    let w_opt = try { Option.Some(unpack_render(in_render)?) } catch {
+        bind.TooLarge { .. } => Option<beatblood_render3d.RenderWorld>.None,
+        std.Malformed { .. } => Option<beatblood_render3d.RenderWorld>.None,
+    }
+    let .Some(w) = move w_opt else { return -1 }
+    let st_opt = try { Option.Some(unpack_state(in_match)?) } catch {
+        bind.TooLarge { .. } => Option<beatblood_core.MatchState>.None,
+        std.Malformed { .. } => Option<beatblood_core.MatchState>.None,
+    }
+    let .Some(st) = move st_opt else { return -3 }
+
+    let snap = beatblood_render3d.snapshot_from_match(st)
+    let fbuf = std.bytes.Bytes.new()
+    w.render_arena(snap, false, dt, aspect, mut fbuf)
+    let fn_len = copy_slice_out(fbuf.view_of(), mut out_frame)
+    if fn_len < 0 {
+        out_frame_len = (-fn_len).to_u32()
+        return -2
+    }
+    out_frame_len = fn_len.to_u32()
+    pack_render_out(w, mut out_render)
+}
+
+@export("bb_render_arena_json")
+pub fn bb_render_arena_json(
+    in_render: [u8],
+    in_json: [u8],
+    dt: f32,
+    aspect: f32,
+    mut out_render: [u8],
+    mut out_frame: [u8],
+    mut out_frame_len: u32,
+) -> i32 {
+    let w_opt = try { Option.Some(unpack_render(in_render)?) } catch {
+        bind.TooLarge { .. } => Option<beatblood_render3d.RenderWorld>.None,
+        std.Malformed { .. } => Option<beatblood_render3d.RenderWorld>.None,
+    }
+    let .Some(w) = move w_opt else { return -1 }
+    let snap_opt = try {
+        Option.Some(beatblood_render3d.snapshot_from_json(in_json, 0u64)?)
+    } catch {
+        std.Malformed { .. } => Option<beatblood_render3d.ArenaSnapshot>.None,
+    }
+    let .Some(snap) = move snap_opt else { return -3 }
+
+    let fbuf = std.bytes.Bytes.new()
+    w.render_arena(snap, false, dt, aspect, mut fbuf)
+    let fn_len = copy_slice_out(fbuf.view_of(), mut out_frame)
+    if fn_len < 0 {
+        out_frame_len = (-fn_len).to_u32()
+        return -2
+    }
+    out_frame_len = fn_len.to_u32()
+    pack_render_out(w, mut out_render)
+}
+
+@export("bb_render_faceoff")
+pub fn bb_render_faceoff(
+    in_render: [u8],
+    p1_char: u32,
+    p2_char: u32,
+    dt: f32,
+    time: f32,
+    width: f32,
+    height: f32,
+    online: u32,
+    outcome: f32,
+    mut out_render: [u8],
+    mut out_frame: [u8],
+    mut out_frame_len: u32,
+) -> i32 {
+    let w_opt = try { Option.Some(unpack_render(in_render)?) } catch {
+        bind.TooLarge { .. } => Option<beatblood_render3d.RenderWorld>.None,
+        std.Malformed { .. } => Option<beatblood_render3d.RenderWorld>.None,
+    }
+    let .Some(w) = move w_opt else { return -1 }
+
+    let fbuf = std.bytes.Bytes.new()
+    w.render_faceoff(p1_char.to_u8(), p2_char.to_u8(), dt, time, width, height, online != 0u32, outcome, mut fbuf)
+    let fn_len = copy_slice_out(fbuf.view_of(), mut out_frame)
+    if fn_len < 0 {
+        out_frame_len = (-fn_len).to_u32()
+        return -2
+    }
+    out_frame_len = fn_len.to_u32()
+    pack_render_out(w, mut out_render)
 }

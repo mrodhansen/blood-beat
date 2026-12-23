@@ -1,8 +1,6 @@
-import { loadFighters } from './fighter-models.js';
 import { BloodWasmEngine, ACTION, CHARACTERS, TRACKS } from './wasm_client.js';
 import { BeatAudioEngine } from './audio.js';
-import { Arena3DRenderer } from './renderer3d.js';
-import { FaceOff } from './faceoff.js';
+import { BloodGLRenderer } from './gl_renderer.js';
 import { MatchHud } from './hud.js';
 
 const $ = (id) => document.getElementById(id);
@@ -11,6 +9,7 @@ const appState = {
   mode: 0, // 0 = VS CPU, 1 = ONLINE (same-keyboard 2P removed)
   p1Char: 0,
   p2Char: 1,
+  resultChar: 0,
   trackId: 1,
   cpuDiff: 1,
   inMatch: false,
@@ -50,7 +49,7 @@ async function loadFonts() {
 const audio = new BeatAudioEngine();
 const hud = new MatchHud();
 const showBanner = (text, color, duration) => hud.show(text, color, duration);
-let renderer3d, faceOff;
+let glRenderer;
 const clone = (id) => $(id).content.firstElementChild.cloneNode(true);
 
 const lineup = ['fighterOne', 'fighterTwo'].map((target, slot) => {
@@ -74,7 +73,6 @@ const lineup = ['fighterOne', 'fighterTwo'].map((target, slot) => {
   });
   return () => {
     const ch = CHARACTERS[appState[field]];
-    faceOff.show(slot, ch.code);
     cards.forEach((card, i) => card.setAttribute('aria-pressed', String(i === ch.id)));
     plate.querySelector('[data-label]').textContent = ch.name;
     plate.querySelector('[data-moves]').replaceChildren(
@@ -142,7 +140,7 @@ function syncLobbyUi() {
 
 function enterArena(slot) {
   audio.startTrack(appState.trackId, 0);
-  renderer3d.setPerspective(slot);
+  appState.wasm.setPerspective(slot);
   hud.reset(slot);
   appState.outcome = 0;
   appState.latestState = null;
@@ -157,7 +155,8 @@ function showResult(st, localSlot) {
   const me = st.players[localSlot];
   const win = st.winner === localSlot;
   appState.outcome = win ? 1 : -1;
-  faceOff.show(0, me.character);
+  const ch = CHARACTERS.find((c) => c.code === me.character);
+  appState.resultChar = ch ? ch.id : 0;
   $('hudRoot').classList.add('hidden');
   $('matchOverOverlay').classList.remove('hidden');
   $('matchOverTitle').dataset.win = win;
@@ -166,11 +165,9 @@ function showResult(st, localSlot) {
     `${me.score} — ${st.players[1 - localSlot].score} · SCORE ${me.comboScore}`;
 }
 
-function processStateUpdate(st) {
+function processStateUpdate(st, fromOnline = false) {
   if (!st) return;
   const localSlot = appState.mode === 1 ? appState.onlineSlot : 0;
-  // Either peer can start the rematch. The server sends the new countdown
-  // directly, without another pairing message.
   if (appState.outcome && st.phase !== 'match_over') enterArena(localSlot);
   if (st.phase === 'match_over' && !appState.outcome) showResult(st, localSlot);
   const previous = appState.latestState;
@@ -178,12 +175,11 @@ function processStateUpdate(st) {
   const anyFnf = !!(st.players[0]?.fnf?.active || st.players[1]?.fnf?.active);
   audio.syncMusic(st.songTimeMs, anyFnf);
 
-  // Each online action sends the whole tick's event list again. Consume
-  // only the suffix so simultaneous notes and shots play exactly once.
   const sameTick = appState.mode === 1 && previous?.songTimeMs === st.songTimeMs;
-  const events = sameTick ? st.events.slice(previous.events.length) : st.events;
+  const evSkip = sameTick ? previous.events.length : 0;
+  const events = sameTick ? st.events.slice(evSkip) : st.events;
   if (events.length > 0) {
-    renderer3d.handleEvents(events, st.players);
+    if (fromOnline) appState.wasm.pushOnlineEvents(st, evSkip);
     for (const ev of events) {
       audio.playEvent(ev, st.players, localSlot);
       if (ev.kind === 'countdown') {
@@ -214,14 +210,14 @@ function dispatchAction(actor, actionCode) {
     }
   } else if (appState.wasm) {
     const st = appState.wasm.applyAction(actor, actionCode);
-    processStateUpdate(st);
+    processStateUpdate(st, false);
   }
 }
 
 function startVsCpuMatch() {
   enterArena(0);
   const st = appState.wasm.newMatch(0, appState.p1Char, appState.p2Char, appState.trackId, appState.cpuDiff);
-  processStateUpdate(st);
+  processStateUpdate(st, false);
 }
 
 function ensureOnlineSocket() {
@@ -261,7 +257,7 @@ function ensureOnlineSocket() {
         enterArena(msg.you);
       } else if (msg.type === 'state') {
         if (msg.you !== undefined) appState.onlineSlot = msg.you;
-        processStateUpdate(msg.state);
+        processStateUpdate(msg.state, true);
       } else if (msg.type === 'peer_left') {
         showBanner('OPPONENT LEFT', '#ff2a6d', 3.0);
       } else if (msg.type === 'error') {
@@ -387,37 +383,69 @@ function loop(now) {
   appState.lastFrameTime = now;
 
   if (appState.inMatch && !appState.outcome && appState.mode === 0 && appState.wasm) {
-    // Keep the simulation on the music clock after a slow graphics frame,
-    // preserving event order and the engine's original maximum step.
     let left = dtMs;
     while (left > 0) {
       const step = Math.min(50, left);
-      processStateUpdate(appState.wasm.tick(step));
+      processStateUpdate(appState.wasm.tick(step), false);
       left -= step;
     }
   }
 
   if (appState.outcome) {
-    faceOff.render(renderer3d.post, innerWidth, innerHeight, dtSec, now * 0.001, true, appState.outcome);
+    const frame = appState.wasm.renderFaceOff(
+      appState.resultChar,
+      appState.p2Char,
+      dtSec,
+      now * 0.001,
+      glRenderer.width,
+      glRenderer.height,
+      true,
+      appState.outcome,
+    );
+    glRenderer.renderFrame(frame, null);
   } else if (appState.inMatch && appState.latestState) {
     const spectrum = audio.getSpectrumBands(12);
     hud.update(appState.latestState, dtSec);
-    renderer3d.render(appState.latestState, dtSec, spectrum);
+    const frame =
+      appState.mode === 0
+        ? appState.wasm.renderArenaPacked(dtSec, glRenderer.aspect)
+        : appState.wasm.renderArenaOnline(appState.latestState, dtSec, glRenderer.aspect);
+    glRenderer.renderFrame(frame, spectrum);
   } else if (!appState.inMatch) {
-    faceOff.render(renderer3d.post, innerWidth, innerHeight, dtSec, now * 0.001, appState.mode === 1);
+    const frame = appState.wasm.renderFaceOff(
+      appState.p1Char,
+      appState.p2Char,
+      dtSec,
+      now * 0.001,
+      glRenderer.width,
+      glRenderer.height,
+      appState.mode === 1,
+      0,
+    );
+    glRenderer.renderFrame(frame, null);
   }
 
   requestAnimationFrame(loop);
 }
 
 try {
-  [appState.wasm] = await Promise.all([
+  const [wasm, , ...glbBufs] = await Promise.all([
     BloodWasmEngine.load('./beatblood.wasm'),
     loadFonts(),
-    loadFighters(),
+    ...CHARACTERS.map((ch) =>
+      fetch('./assets/models/' + ch.code + '.glb').then((r) => {
+        if (!r.ok) throw new Error(`Failed to fetch ${ch.code}.glb: ${r.status}`);
+        return r.arrayBuffer();
+      }),
+    ),
   ]);
-  renderer3d = new Arena3DRenderer($('viewport3d'));
-  faceOff = new FaceOff();
+  appState.wasm = wasm;
+  glRenderer = new BloodGLRenderer($('viewport3d'));
+  // Upload Blood-generated static procedural scene & Blood-parsed GLB fighter meshes
+  glRenderer.uploadStaticScene(wasm.buildStaticScene());
+  for (let i = 0; i < glbBufs.length; i++) {
+    glRenderer.uploadFighterMeshes(wasm.loadFighterGlb(i, glbBufs[i]));
+  }
   syncLobbyUi();
   loop(performance.now());
   $('startBtn').disabled = false;

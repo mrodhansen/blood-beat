@@ -1,0 +1,490 @@
+namespace beatblood_render3d
+
+pub const PI: f32 = 3.14159265f32
+pub const TAU: f32 = 6.28318531f32
+
+pub fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn abs_f32(x: f32) -> f32 {
+    if x < 0.0f32 { -x } else { x }
+}
+
+pub fn min_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+pub fn max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+pub fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+pub fn smoothstep_f32(x: f32, e0: f32, e1: f32) -> f32 {
+    let t = clamp_f32((x - e0) / (e1 - e0), 0.0f32, 1.0f32)
+    t * t * (3.0f32 - 2.0f32 * t)
+}
+
+pub fn damp_f32(a: f32, b: f32, lambda: f32, dt: f32) -> f32 {
+    lerp_f32(a, b, 1.0f32 - std.f32.exp(-lambda * dt))
+}
+
+@derive(Copy, bind.Pack)
+pub struct Vec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+pub fn vec3(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3 { x: x, y: y, z: z }
+}
+
+pub fn Vec3.zero() -> Vec3 {
+    Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+}
+
+pub fn Vec3.one() -> Vec3 {
+    Vec3 { x: 1.0f32, y: 1.0f32, z: 1.0f32 }
+}
+
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+pub fn Vec3.scale(a: Vec3, s: f32) -> Vec3 {
+    Vec3 { x: a.x * s, y: a.y * s, z: a.z * s }
+}
+
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x,
+    }
+}
+
+pub fn Vec3.len_sq(a: Vec3) -> f32 {
+    a.x * a.x + a.y * a.y + a.z * a.z
+}
+
+pub fn Vec3.length(a: Vec3) -> f32 {
+    std.f32.sqrt(a.len_sq())
+}
+
+pub fn Vec3.norm(a: Vec3) -> Vec3 {
+    let l = a.length()
+    if l <= 1.0e-7f32 {
+        Vec3 { x: 0.0f32, y: 1.0f32, z: 0.0f32 }
+    } else {
+        a.scale(1.0f32 / l)
+    }
+}
+
+pub fn Vec3.lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    Vec3 {
+        x: lerp_f32(a.x, b.x, t),
+        y: lerp_f32(a.y, b.y, t),
+        z: lerp_f32(a.z, b.z, t),
+    }
+}
+
+@derive(Copy, bind.Pack)
+pub struct Quat {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+}
+
+pub fn Quat.identity() -> Quat {
+    Quat { x: 0.0f32, y: 0.0f32, z: 0.0f32, w: 1.0f32 }
+}
+
+pub fn Quat.norm(q: Quat) -> Quat {
+    let l = std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if l <= 1.0e-7f32 {
+        Quat.identity()
+    } else {
+        let inv = 1.0f32 / l
+        Quat { x: q.x * inv, y: q.y * inv, z: q.z * inv, w: q.w * inv }
+    }
+}
+
+pub fn Quat.invert(q: Quat) -> Quat {
+    let lsq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w
+    if lsq <= 1.0e-8f32 {
+        Quat.identity()
+    } else {
+        let inv = 1.0f32 / lsq
+        Quat { x: -q.x * inv, y: -q.y * inv, z: -q.z * inv, w: q.w * inv }
+    }
+}
+
+pub fn Quat.mul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    }
+}
+
+pub fn Quat.rotate_vec(q: Quat, v: Vec3) -> Vec3 {
+    let u = vec3(q.x, q.y, q.z)
+    let t = u.cross(v).scale(2.0f32)
+    v.add(t.scale(q.w)).add(u.cross(t))
+}
+
+pub fn Quat.from_euler_xyz(x: f32, y: f32, z: f32) -> Quat {
+    let (sx, cx) = std.f32.sin_cos(x * 0.5f32)
+    let (sy, cy) = std.f32.sin_cos(y * 0.5f32)
+    let (sz, cz) = std.f32.sin_cos(z * 0.5f32)
+    Quat {
+        x: sx * cy * cz + cx * sy * sz,
+        y: cx * sy * cz - sx * cy * sz,
+        z: cx * cy * sz + sx * sy * cz,
+        w: cx * cy * cz - sx * sy * sz,
+    }
+}
+
+pub fn Quat.from_euler_yxz(x: f32, y: f32, z: f32) -> Quat {
+    let (sx, cx) = std.f32.sin_cos(x * 0.5f32)
+    let (sy, cy) = std.f32.sin_cos(y * 0.5f32)
+    let (sz, cz) = std.f32.sin_cos(z * 0.5f32)
+    Quat {
+        x: sx * cy * cz + cx * sy * sz,
+        y: cx * sy * cz - sx * cy * sz,
+        z: cx * cy * sz - sx * sy * cz,
+        w: cx * cy * cz + sx * sy * sz,
+    }
+}
+
+pub fn Quat.from_euler_zxy(x: f32, y: f32, z: f32) -> Quat {
+    let (sx, cx) = std.f32.sin_cos(x * 0.5f32)
+    let (sy, cy) = std.f32.sin_cos(y * 0.5f32)
+    let (sz, cz) = std.f32.sin_cos(z * 0.5f32)
+    Quat {
+        x: sx * cy * cz - cx * sy * sz,
+        y: cx * sy * cz + sx * cy * sz,
+        z: cx * cy * sz + sx * sy * cz,
+        w: cx * cy * cz - sx * sy * sz,
+    }
+}
+
+pub fn Quat.from_unit_vectors(from: Vec3, to: Vec3) -> Quat {
+    let r = from.dot(to) + 1.0f32
+    if r < 1.0e-6f32 {
+        if abs_f32(from.x) > abs_f32(from.z) {
+            Quat { x: -from.y, y: from.x, z: 0.0f32, w: 0.0f32 }.norm()
+        } else {
+            Quat { x: 0.0f32, y: -from.z, z: from.y, w: 0.0f32 }.norm()
+        }
+    } else {
+        let c = from.cross(to)
+        Quat { x: c.x, y: c.y, z: c.z, w: r }.norm()
+    }
+}
+
+pub fn Quat.slerp(a: Quat, b_in: Quat, t: f32) -> Quat {
+    let dot = a.x * b_in.x + a.y * b_in.y + a.z * b_in.z + a.w * b_in.w
+    let b = if dot < 0.0f32 {
+        Quat { x: -b_in.x, y: -b_in.y, z: -b_in.z, w: -b_in.w }
+    } else {
+        b_in
+    }
+    let d = clamp_f32(if dot < 0.0f32 { -dot } else { dot }, 0.0f32, 1.0f32)
+    if d > 0.9995f32 {
+        return Quat {
+            x: lerp_f32(a.x, b.x, t),
+            y: lerp_f32(a.y, b.y, t),
+            z: lerp_f32(a.z, b.z, t),
+            w: lerp_f32(a.w, b.w, t),
+        }.norm()
+    }
+    let half_theta = std.f32.acos(d)
+    let sin_half = std.f32.sqrt(max_f32(1.0e-8f32, 1.0f32 - d * d))
+    let ra = std.f32.sin((1.0f32 - t) * half_theta) / sin_half
+    let rb = std.f32.sin(t * half_theta) / sin_half
+    Quat {
+        x: a.x * ra + b.x * rb,
+        y: a.y * ra + b.y * rb,
+        z: a.z * ra + b.z * rb,
+        w: a.w * ra + b.w * rb,
+    }
+}
+
+pub fn srgb_ch_to_linear(c: f32) -> f32 {
+    if c <= 0.04045f32 {
+        c / 12.92f32
+    } else {
+        std.f32.pow((c + 0.055f32) / 1.055f32, 2.4f32)
+    }
+}
+
+pub fn hex_rgb(hex: u32) -> Vec3 {
+    let r = ((hex >> 16u32) & 0xFFu32).to_f32() / 255.0f32
+    let g = ((hex >> 8u32) & 0xFFu32).to_f32() / 255.0f32
+    let b = (hex & 0xFFu32).to_f32() / 255.0f32
+    Vec3 { x: srgb_ch_to_linear(r), y: srgb_ch_to_linear(g), z: srgb_ch_to_linear(b) }
+}
+
+pub fn hex_lamp(hex: u32, strength: f32) -> Vec3 {
+    hex_rgb(hex).scale(strength)
+}
+
+/// Column-major 4x4 matrix matching OpenGL / WebGL2 conventions.
+@derive(Copy)
+pub struct Mat4 {
+    pub m: [f32; 16],
+}
+
+pub fn Mat4.identity() -> Mat4 {
+    Mat4 {
+        m: [
+            1.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 1.0f32, 0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        ],
+    }
+}
+
+pub fn Mat4.compose(pos: Vec3, q: Quat, scl: Vec3) -> Mat4 {
+    let x = q.x
+    let y = q.y
+    let z = q.z
+    let w = q.w
+    let x2 = x + x
+    let y2 = y + y
+    let z2 = z + z
+    let xx = x * x2
+    let xy = x * y2
+    let xz = x * z2
+    let yy = y * y2
+    let yz = y * z2
+    let zz = z * z2
+    let wx = w * x2
+    let wy = w * y2
+    let wz = w * z2
+    Mat4 {
+        m: [
+            (1.0f32 - (yy + zz)) * scl.x,
+            (xy + wz) * scl.x,
+            (xz - wy) * scl.x,
+            0.0f32,
+            (xy - wz) * scl.y,
+            (1.0f32 - (xx + zz)) * scl.y,
+            (yz + wx) * scl.y,
+            0.0f32,
+            (xz + wy) * scl.z,
+            (yz - wx) * scl.z,
+            (1.0f32 - (xx + yy)) * scl.z,
+            0.0f32,
+            pos.x,
+            pos.y,
+            pos.z,
+            1.0f32,
+        ],
+    }
+}
+
+pub fn Mat4.translation(x: f32, y: f32, z: f32) -> Mat4 {
+    Mat4 {
+        m: [
+            1.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 1.0f32, 0.0f32,
+            x, y, z, 1.0f32,
+        ],
+    }
+}
+
+pub fn Mat4.mul(a: Mat4, b: Mat4) -> Mat4 {
+    let out = [0.0f32; 16]
+    for col in 0u64..4u64 {
+        let c = col * 4u64
+        let b0 = b.m[c]
+        let b1 = b.m[c + 1u64]
+        let b2 = b.m[c + 2u64]
+        let b3 = b.m[c + 3u64]
+        for row in 0u64..4u64 {
+            out[c + row] =
+                a.m[row] * b0 +
+                a.m[4u64 + row] * b1 +
+                a.m[8u64 + row] * b2 +
+                a.m[12u64 + row] * b3
+        }
+    }
+    Mat4 { m: out }
+}
+
+pub fn Mat4.transform_point(a: Mat4, p: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.m[0] * p.x + a.m[4] * p.y + a.m[8] * p.z + a.m[12],
+        y: a.m[1] * p.x + a.m[5] * p.y + a.m[9] * p.z + a.m[13],
+        z: a.m[2] * p.x + a.m[6] * p.y + a.m[10] * p.z + a.m[14],
+    }
+}
+
+pub fn Mat4.transform_dir(a: Mat4, p: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.m[0] * p.x + a.m[4] * p.y + a.m[8] * p.z,
+        y: a.m[1] * p.x + a.m[5] * p.y + a.m[9] * p.z,
+        z: a.m[2] * p.x + a.m[6] * p.y + a.m[10] * p.z,
+    }
+}
+
+/// General 4x4 matrix inverse (used for world->joint baking in GLB loader and camera inverse).
+pub fn Mat4.invert(a: Mat4) -> Mat4 {
+    let m = a.m
+    let n11 = m[0]; let n21 = m[1]; let n31 = m[2]; let n41 = m[3]
+    let n12 = m[4]; let n22 = m[5]; let n32 = m[6]; let n42 = m[7]
+    let n13 = m[8]; let n23 = m[9]; let n33 = m[10]; let n43 = m[11]
+    let n14 = m[12]; let n24 = m[13]; let n34 = m[14]; let n44 = m[15]
+
+    let t11 = n23 * n34 * n42 - n24 * n33 * n42 + n24 * n32 * n43 - n22 * n34 * n43 - n23 * n32 * n44 + n22 * n33 * n44
+    let t12 = n14 * n33 * n42 - n13 * n34 * n42 - n14 * n32 * n43 + n12 * n34 * n43 + n13 * n32 * n44 - n12 * n33 * n44
+    let t13 = n13 * n24 * n42 - n14 * n23 * n42 + n14 * n22 * n43 - n12 * n24 * n43 - n13 * n22 * n44 + n12 * n23 * n44
+    let t14 = n14 * n23 * n32 - n13 * n24 * n32 - n14 * n22 * n33 + n12 * n24 * n33 + n13 * n22 * n34 - n12 * n23 * n34
+
+    let det = n11 * t11 + n21 * t12 + n31 * t13 + n41 * t14
+    if abs_f32(det) <= 1.0e-10f32 {
+        return Mat4.identity()
+    }
+    let inv = 1.0f32 / det
+    let out = [0.0f32; 16]
+    out[0] = t11 * inv
+    out[1] = (n24 * n33 * n41 - n23 * n34 * n41 - n24 * n31 * n43 + n21 * n34 * n43 + n23 * n31 * n44 - n21 * n33 * n44) * inv
+    out[2] = (n22 * n34 * n41 - n24 * n32 * n41 + n24 * n31 * n42 - n21 * n34 * n42 - n22 * n31 * n44 + n21 * n32 * n44) * inv
+    out[3] = (n23 * n32 * n41 - n22 * n33 * n41 - n23 * n31 * n42 + n21 * n33 * n42 + n22 * n31 * n43 - n21 * n32 * n43) * inv
+
+    out[4] = t12 * inv
+    out[5] = (n13 * n34 * n41 - n14 * n33 * n41 + n14 * n31 * n43 - n11 * n34 * n43 - n13 * n31 * n44 + n11 * n33 * n44) * inv
+    out[6] = (n14 * n32 * n41 - n12 * n34 * n41 - n14 * n31 * n42 + n11 * n34 * n42 + n12 * n31 * n44 - n11 * n32 * n44) * inv
+    out[7] = (n12 * n33 * n41 - n13 * n32 * n41 + n13 * n31 * n42 - n11 * n33 * n42 - n12 * n31 * n43 + n11 * n32 * n43) * inv
+
+    out[8] = t13 * inv
+    out[9] = (n14 * n23 * n41 - n13 * n24 * n41 - n14 * n21 * n43 + n11 * n24 * n43 + n13 * n21 * n44 - n11 * n23 * n44) * inv
+    out[10] = (n12 * n24 * n41 - n14 * n22 * n41 + n14 * n21 * n42 - n11 * n24 * n42 - n12 * n21 * n44 + n11 * n22 * n44) * inv
+    out[11] = (n13 * n22 * n41 - n12 * n23 * n41 - n13 * n21 * n42 + n11 * n23 * n42 + n12 * n21 * n43 - n11 * n22 * n43) * inv
+
+    out[12] = t14 * inv
+    out[13] = (n13 * n24 * n31 - n14 * n23 * n31 + n14 * n21 * n33 - n11 * n24 * n33 - n13 * n21 * n34 + n11 * n23 * n34) * inv
+    out[14] = (n14 * n22 * n31 - n12 * n24 * n31 - n14 * n21 * n32 + n11 * n24 * n32 + n12 * n21 * n34 - n11 * n22 * n34) * inv
+    out[15] = (n12 * n23 * n31 - n13 * n22 * n31 + n13 * n21 * n32 - n11 * n23 * n32 - n12 * n21 * n33 + n11 * n22 * n33) * inv
+    Mat4 { m: out }
+}
+
+/// Transforms a normal vector using the inverse-transpose of the upper-left 3x3 of `a`.
+pub fn Mat4.transform_normal(a: Mat4, n: Vec3) -> Vec3 {
+    let inv = a.invert()
+    Vec3 {
+        x: inv.m[0] * n.x + inv.m[1] * n.y + inv.m[2] * n.z,
+        y: inv.m[4] * n.x + inv.m[5] * n.y + inv.m[6] * n.z,
+        z: inv.m[8] * n.x + inv.m[9] * n.y + inv.m[10] * n.z,
+    }.norm()
+}
+
+pub fn Mat4.look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
+    let f = target.sub(eye).norm()
+    let s = f.cross(up).norm()
+    let u = s.cross(f)
+    Mat4 {
+        m: [
+            s.x, u.x, -f.x, 0.0f32,
+            s.y, u.y, -f.y, 0.0f32,
+            s.z, u.z, -f.z, 0.0f32,
+            -s.dot(eye), -u.dot(eye), f.dot(eye), 1.0f32,
+        ],
+    }
+}
+
+/// Off-axis frustum matching Three.js PerspectiveCamera.setViewOffset(aspect, 1, ox, oy, aspect, 1).
+pub fn Mat4.perspective_off_axis(
+    focal: f32,
+    aspect: f32,
+    near: f32,
+    far: f32,
+    offset_x: f32,
+    offset_y: f32,
+) -> Mat4 {
+    let full_h = near / focal
+    let full_w = full_h * aspect
+    let left = -0.5f32 * full_w + (offset_x / aspect) * full_w
+    let right = left + full_w
+    let top = 0.5f32 * full_h - offset_y * full_h
+    let bottom = top - full_h
+
+    let x = (2.0f32 * near) / (right - left)
+    let y = (2.0f32 * near) / (top - bottom)
+    let a = (right + left) / (right - left)
+    let b = (top + bottom) / (top - bottom)
+    let c = -(far + near) / (far - near)
+    let d = -(2.0f32 * far * near) / (far - near)
+    Mat4 {
+        m: [
+            x, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, y, 0.0f32, 0.0f32,
+            a, b, c, -1.0f32,
+            0.0f32, 0.0f32, d, 0.0f32,
+        ],
+    }
+}
+
+pub fn Mat4.ortho(left: f32, right: f32, top: f32, bottom: f32, near: f32, far: f32) -> Mat4 {
+    let w = 1.0f32 / (right - left)
+    let h = 1.0f32 / (top - bottom)
+    let p = 1.0f32 / (far - near)
+    let x = (right + left) * w
+    let y = (top + bottom) * h
+    let z = (far + near) * p
+    Mat4 {
+        m: [
+            2.0f32 * w, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 2.0f32 * h, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, -2.0f32 * p, 0.0f32,
+            -x, -y, -z, 1.0f32,
+        ],
+    }
+}
+
+/// Two-link analytical Inverse Kinematics solver (ported directly from Blood Beat's rig).
+/// Returns (upper_quat, lower_quat, end_quat).
+pub fn pose_limb(
+    upper_pos: Vec3,
+    lower_y: f32,
+    end_y: f32,
+    goal: Vec3,
+    pole: Vec3,
+    orientation: Quat,
+) -> (Quat, Quat, Quat) {
+    let down = vec3(0.0f32, -1.0f32, 0.0f32)
+    let a = -lower_y
+    let b = -end_y
+    let raw_axis = goal.sub(upper_pos)
+    let d = clamp_f32(raw_axis.length(), abs_f32(a - b) + 0.001f32, a + b - 0.0001f32)
+    let axis = raw_axis.norm()
+    let length = (a * a - b * b + d * d) / (2.0f32 * d)
+    let bend_dir = pole.sub(axis.scale(pole.dot(axis))).norm()
+    let perp = std.f32.sqrt(max_f32(0.0f32, a * a - length * length))
+    let reach = axis.scale(length).add(bend_dir.scale(perp))
+    let lower_dir = axis.scale(d).sub(reach).norm()
+
+    let upper_q = Quat.from_unit_vectors(down, reach.norm())
+    let rot_q = Quat.from_unit_vectors(down, lower_dir)
+    let lower_q = upper_q.invert().mul(rot_q)
+    let end_q = rot_q.invert().mul(orientation)
+    (upper_q, lower_q, end_q)
+}

@@ -1,0 +1,628 @@
+namespace beatblood_render3d
+
+// Pure Blood GLB (glTF 2.0 binary) parser and rigid-joint vertex baker.
+// Parses Blender-exported .glb fighter models directly inside Blood WASM with zero JS libraries!
+
+pub const JOINT_COUNT: u64 = 28u64
+
+pub const J_BODY: u8 = 0u8
+pub const J_PELVIS: u8 = 1u8
+pub const J_TORSO: u8 = 2u8
+pub const J_HEAD: u8 = 3u8
+pub const J_HAIR: u8 = 4u8
+pub const J_PONYTAIL: u8 = 5u8
+pub const J_HALO: u8 = 6u8
+pub const J_STRAP: u8 = 7u8
+pub const J_SCARF_L: u8 = 8u8
+pub const J_SCARF_R: u8 = 9u8
+pub const J_FAULD_L: u8 = 10u8
+pub const J_FAULD_R: u8 = 11u8
+pub const J_CARBINE: u8 = 12u8
+pub const J_MIC: u8 = 13u8
+pub const J_DRUM: u8 = 14u8
+pub const J_PERFORMANCE: u8 = 15u8
+pub const J_ARM_L: u8 = 16u8
+pub const J_ARM_R: u8 = 17u8
+pub const J_ELBOW_L: u8 = 18u8
+pub const J_ELBOW_R: u8 = 19u8
+pub const J_WRIST_L: u8 = 20u8
+pub const J_WRIST_R: u8 = 21u8
+pub const J_HIP_L: u8 = 22u8
+pub const J_HIP_R: u8 = 23u8
+pub const J_KNEE_L: u8 = 24u8
+pub const J_KNEE_R: u8 = 25u8
+pub const J_FOOT_L: u8 = 26u8
+pub const J_FOOT_R: u8 = 27u8
+
+pub fn joint_id_from_name(name: str) -> Option<u8> {
+    if name == "Body" { Option.Some(J_BODY) }
+    else if name == "Pelvis" { Option.Some(J_PELVIS) }
+    else if name == "Torso" { Option.Some(J_TORSO) }
+    else if name == "Head" { Option.Some(J_HEAD) }
+    else if name == "Hair" { Option.Some(J_HAIR) }
+    else if name == "Ponytail" { Option.Some(J_PONYTAIL) }
+    else if name == "Halo" { Option.Some(J_HALO) }
+    else if name == "Strap" { Option.Some(J_STRAP) }
+    else if name == "ScarfL" { Option.Some(J_SCARF_L) }
+    else if name == "ScarfR" { Option.Some(J_SCARF_R) }
+    else if name == "FauldL" { Option.Some(J_FAULD_L) }
+    else if name == "FauldR" { Option.Some(J_FAULD_R) }
+    else if name == "Carbine" { Option.Some(J_CARBINE) }
+    else if name == "Mic" { Option.Some(J_MIC) }
+    else if name == "Drum" { Option.Some(J_DRUM) }
+    else if name == "Performance" { Option.Some(J_PERFORMANCE) }
+    else if name == "ArmL" { Option.Some(J_ARM_L) }
+    else if name == "ArmR" { Option.Some(J_ARM_R) }
+    else if name == "ElbowL" { Option.Some(J_ELBOW_L) }
+    else if name == "ElbowR" { Option.Some(J_ELBOW_R) }
+    else if name == "WristL" { Option.Some(J_WRIST_L) }
+    else if name == "WristR" { Option.Some(J_WRIST_R) }
+    else if name == "HipL" { Option.Some(J_HIP_L) }
+    else if name == "HipR" { Option.Some(J_HIP_R) }
+    else if name == "KneeL" { Option.Some(J_KNEE_L) }
+    else if name == "KneeR" { Option.Some(J_KNEE_R) }
+    else if name == "FootL" { Option.Some(J_FOOT_L) }
+    else if name == "FootR" { Option.Some(J_FOOT_R) }
+    else { Option.None }
+}
+
+@derive(Copy, bind.Pack)
+pub struct JointRest {
+    pub exists: bool,
+    pub parent: i32, // JointId (0..27) or -1 for root
+    pub pos: Vec3,
+    pub quat: Quat,
+    pub mesh_id: i32, // GPU mesh slot id, or -1 if empty group
+}
+
+pub fn JointRest.empty() -> JointRest {
+    JointRest {
+        exists: false,
+        parent: -1i32,
+        pos: Vec3.zero(),
+        quat: Quat.identity(),
+        mesh_id: -1i32,
+    }
+}
+
+@derive(bind.Pack)
+pub struct FighterSkeleton {
+    pub loaded: bool,
+    pub joints: Vec<JointRest>, // Always length JOINT_COUNT (28)
+}
+
+pub fn FighterSkeleton.empty() -> FighterSkeleton {
+    let j = Vec.with_capacity<JointRest>(JOINT_COUNT)
+    for _i in 0u64..JOINT_COUNT {
+        j.push(JointRest.empty())
+    }
+    FighterSkeleton { loaded: false, joints: move j }
+}
+
+priv struct GlbMat {
+    r: f32,
+    g: f32,
+    b: f32,
+    metal: f32,
+    rough: f32,
+    glow: f32,
+}
+
+priv struct GlbView {
+    offset: u64,
+    length: u64,
+    stride: u64,
+}
+
+priv struct GlbAccessor {
+    view: i64,
+    offset: u64,
+    count: u64,
+    comp_type: u64,
+}
+
+priv struct GlbPrim {
+    pos_acc: i64,
+    norm_acc: i64,
+    idx_acc: i64,
+    mat_idx: i64,
+}
+
+priv struct GlbMesh {
+    prims: Vec<GlbPrim>,
+}
+
+priv struct GlbNode {
+    name: str,
+    mesh: i64,
+    pos: Vec3,
+    quat: Quat,
+    scl: Vec3,
+    children: Vec<u64>,
+}
+
+priv fn read_u32_le(b: [u8], off: u64) -> u32 {
+    if off + 4u64 > b.len { return 0u32 }
+    b[off].to_u32() |
+    (b[off + 1u64].to_u32() << 8u32) |
+    (b[off + 2u64].to_u32() << 16u32) |
+    (b[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn read_u16_le(b: [u8], off: u64) -> u16 {
+    if off + 2u64 > b.len { return 0u16 }
+    b[off].to_u16() | (b[off + 1u64].to_u16() << 8u16)
+}
+
+priv fn read_f32_le(b: [u8], off: u64) -> f32 {
+    std.f32.from_bits(read_u32_le(b, off))
+}
+
+pub fn push_u32_le(mut out: std.bytes.Bytes, v: u32) {
+    out.push_u32_le(v)
+}
+
+pub fn push_f32_le(mut out: std.bytes.Bytes, v: f32) {
+    out.push_u32_le(std.f32.to_bits(v))
+}
+
+pub fn push_u16_le(mut out: std.bytes.Bytes, v: u16) {
+    out.push_u16_le(v)
+}
+
+priv fn f32_from_json(v: view std.json.Value, fallback: f32) -> f32 {
+    if v.as_f64() is .Some(x) { x.to_f32() } else { fallback }
+}
+
+priv fn u64_from_json(v: view std.json.Value, fallback: u64) -> u64 {
+    if v.as_u64() is .Some(x) { x } else { fallback }
+}
+
+priv fn i64_from_json(v: view std.json.Value, fallback: i64) -> i64 {
+    if v.as_i64() is .Some(x) { x } else { fallback }
+}
+
+priv fn parse_materials(root: std.json.Value) -> Vec<GlbMat> {
+    let out = Vec.new<GlbMat>()
+    let .Some(arr) = root.get_view("materials") else { return out }
+    let n = arr.len()
+    for i in 0u64..n {
+        let r = 1.0f32
+        let g = 1.0f32
+        let b = 1.0f32
+        let metal = 0.0f32
+        let rough = 0.5f32
+        let er = 0.0f32
+        let eg = 0.0f32
+        let eb = 0.0f32
+        let e_str = 1.0f32
+
+        if arr.at_view(i) is .Some(m) {
+            if m.get_view("pbrMetallicRoughness") is .Some(pbr) {
+                if pbr.get_view("baseColorFactor") is .Some(bcf) {
+                    if bcf.at_view(0u64) is .Some(v) { r = f32_from_json(v, 1.0f32) }
+                    if bcf.at_view(1u64) is .Some(v) { g = f32_from_json(v, 1.0f32) }
+                    if bcf.at_view(2u64) is .Some(v) { b = f32_from_json(v, 1.0f32) }
+                }
+                if pbr.get_view("metallicFactor") is .Some(v) { metal = f32_from_json(v, 0.0f32) }
+                if pbr.get_view("roughnessFactor") is .Some(v) { rough = f32_from_json(v, 0.5f32) }
+            }
+            if m.get_view("emissiveFactor") is .Some(ef) {
+                if ef.at_view(0u64) is .Some(v) { er = f32_from_json(v, 0.0f32) }
+                if ef.at_view(1u64) is .Some(v) { eg = f32_from_json(v, 0.0f32) }
+                if ef.at_view(2u64) is .Some(v) { eb = f32_from_json(v, 0.0f32) }
+            }
+            if m.get_view("extensions") is .Some(ext) {
+                if ext.get_view("KHR_materials_emissive_strength") is .Some(ks) {
+                    if ks.get_view("emissiveStrength") is .Some(v) { e_str = f32_from_json(v, 1.0f32) }
+                }
+            }
+        }
+        let color_sum = max_f32(0.001f32, r + g + b)
+        let glow = (e_str * (er + eg + eb)) / color_sum
+        out.push(GlbMat { r: r, g: g, b: b, metal: metal, rough: rough, glow: glow })
+    }
+    out
+}
+
+priv fn parse_views(root: std.json.Value) -> Vec<GlbView> {
+    let out = Vec.new<GlbView>()
+    let .Some(arr) = root.get_view("bufferViews") else { return out }
+    for i in 0u64..arr.len() {
+        let off = 0u64
+        let len = 0u64
+        let stride = 0u64
+        if arr.at_view(i) is .Some(bv) {
+            if bv.get_view("byteOffset") is .Some(v) { off = u64_from_json(v, 0u64) }
+            if bv.get_view("byteLength") is .Some(v) { len = u64_from_json(v, 0u64) }
+            if bv.get_view("byteStride") is .Some(v) { stride = u64_from_json(v, 0u64) }
+        }
+        out.push(GlbView { offset: off, length: len, stride: stride })
+    }
+    out
+}
+
+priv fn parse_accessors(root: std.json.Value) -> Vec<GlbAccessor> {
+    let out = Vec.new<GlbAccessor>()
+    let .Some(arr) = root.get_view("accessors") else { return out }
+    for i in 0u64..arr.len() {
+        let bv = -1i64
+        let off = 0u64
+        let cnt = 0u64
+        let ct = 0u64
+        if arr.at_view(i) is .Some(acc) {
+            if acc.get_view("bufferView") is .Some(v) { bv = i64_from_json(v, -1i64) }
+            if acc.get_view("byteOffset") is .Some(v) { off = u64_from_json(v, 0u64) }
+            if acc.get_view("count") is .Some(v) { cnt = u64_from_json(v, 0u64) }
+            if acc.get_view("componentType") is .Some(v) { ct = u64_from_json(v, 0u64) }
+        }
+        out.push(GlbAccessor { view: bv, offset: off, count: cnt, comp_type: ct })
+    }
+    out
+}
+
+priv fn parse_meshes(root: std.json.Value) -> Vec<GlbMesh> {
+    let out = Vec.new<GlbMesh>()
+    let .Some(arr) = root.get_view("meshes") else { return out }
+    for i in 0u64..arr.len() {
+        let prims = Vec.new<GlbPrim>()
+        if arr.at_view(i) is .Some(m) {
+            if m.get_view("primitives") is .Some(pa) {
+                for j in 0u64..pa.len() {
+                    if pa.at_view(j) is .Some(pr) {
+                        let p_acc = -1i64
+                        let n_acc = -1i64
+                        let i_acc = -1i64
+                        let mat = -1i64
+                        if pr.get_view("attributes") is .Some(at) {
+                            if at.get_view("POSITION") is .Some(v) { p_acc = i64_from_json(v, -1i64) }
+                            if at.get_view("NORMAL") is .Some(v) { n_acc = i64_from_json(v, -1i64) }
+                        }
+                        if pr.get_view("indices") is .Some(v) { i_acc = i64_from_json(v, -1i64) }
+                        if pr.get_view("material") is .Some(v) { mat = i64_from_json(v, -1i64) }
+                        prims.push(GlbPrim { pos_acc: p_acc, norm_acc: n_acc, idx_acc: i_acc, mat_idx: mat })
+                    }
+                }
+            }
+        }
+        out.push(GlbMesh { prims: move prims })
+    }
+    out
+}
+
+priv fn parse_nodes(root: std.json.Value) -> Vec<GlbNode> {
+    let out = Vec.new<GlbNode>()
+    let .Some(arr) = root.get_view("nodes") else { return out }
+    for i in 0u64..arr.len() {
+        let name = ""
+        let mesh = -1i64
+        let pos = Vec3.zero()
+        let quat = Quat.identity()
+        let scl = Vec3.one()
+        let children = Vec.new<u64>()
+        if arr.at_view(i) is .Some(nd) {
+            if nd.get_view("name") is .Some(v) {
+                if v.as_str() is .Some(s) { name = s }
+            }
+            if nd.get_view("mesh") is .Some(v) { mesh = i64_from_json(v, -1i64) }
+            if nd.get_view("translation") is .Some(tr) {
+                let tx = if tr.at_view(0u64) is .Some(v) { f32_from_json(v, 0.0f32) } else { 0.0f32 }
+                let ty = if tr.at_view(1u64) is .Some(v) { f32_from_json(v, 0.0f32) } else { 0.0f32 }
+                let tz = if tr.at_view(2u64) is .Some(v) { f32_from_json(v, 0.0f32) } else { 0.0f32 }
+                pos = vec3(tx, ty, tz)
+            }
+            if nd.get_view("rotation") is .Some(rt) {
+                let rx = if rt.at_view(0u64) is .Some(v) { f32_from_json(v, 0.0f32) } else { 0.0f32 }
+                let ry = if rt.at_view(1u64) is .Some(v) { f32_from_json(v, 0.0f32) } else { 0.0f32 }
+                let rz = if rt.at_view(2u64) is .Some(v) { f32_from_json(v, 0.0f32) } else { 0.0f32 }
+                let rw = if rt.at_view(3u64) is .Some(v) { f32_from_json(v, 1.0f32) } else { 1.0f32 }
+                quat = Quat { x: rx, y: ry, z: rz, w: rw }
+            }
+            if nd.get_view("scale") is .Some(sc) {
+                let sx = if sc.at_view(0u64) is .Some(v) { f32_from_json(v, 1.0f32) } else { 1.0f32 }
+                let sy = if sc.at_view(1u64) is .Some(v) { f32_from_json(v, 1.0f32) } else { 1.0f32 }
+                let sz = if sc.at_view(2u64) is .Some(v) { f32_from_json(v, 1.0f32) } else { 1.0f32 }
+                scl = vec3(sx, sy, sz)
+            }
+            if nd.get_view("children") is .Some(ch) {
+                for j in 0u64..ch.len() {
+                    if ch.at_view(j) is .Some(v) {
+                        children.push(u64_from_json(v, 0u64))
+                    }
+                }
+            }
+        }
+        out.push(GlbNode { name: name, mesh: mesh, pos: pos, quat: quat, scl: scl, children: move children })
+    }
+    out
+}
+
+priv fn compute_world_mats(
+    nodes: [GlbNode],
+    node_idx: u64,
+    parent_mat: Mat4,
+    mut worlds: Vec<Mat4>,
+) {
+    if node_idx >= nodes.len { return }
+    let nd = nodes[node_idx]
+    let local = Mat4.compose(nd.pos, nd.quat, nd.scl)
+    let world = parent_mat.mul(local)
+    worlds[node_idx] = world
+    for ci in 0u64..nd.children.len() {
+        compute_world_mats(nodes, nd.children[ci], world, mut worlds)
+    }
+}
+
+priv struct MeshPart {
+    mesh_idx: u64,
+    rel_mat: Mat4,
+}
+
+priv fn collect_joint_parts(
+    nodes: [GlbNode],
+    worlds: [Mat4],
+    node_idx: u64,
+    inv_joint: Mat4,
+    mut parts: Vec<MeshPart>,
+    mut child_joints: Vec<(u64, u8)>,
+) {
+    if node_idx >= nodes.len { return }
+    let nd = nodes[node_idx]
+    if joint_id_from_name(nd.name) is .Some(jid) {
+        child_joints.push((node_idx, jid))
+        return
+    }
+    if nd.mesh >= 0 {
+        let rel = inv_joint.mul(worlds[node_idx])
+        parts.push(MeshPart { mesh_idx: nd.mesh.to_u64(), rel_mat: rel })
+    }
+    for ci in 0u64..nd.children.len() {
+        collect_joint_parts(nodes, worlds, nd.children[ci], inv_joint, mut parts, mut child_joints)
+    }
+}
+
+priv fn bake_parts_into_stream(
+    parts: [MeshPart],
+    meshes: [GlbMesh],
+    accessors: [GlbAccessor],
+    views: [GlbView],
+    mats: [GlbMat],
+    bin: [u8],
+    mesh_slot_id: u32,
+    mut out_meshes: std.bytes.Bytes,
+) -> bool {
+    let total_verts: u64 = 0u64
+    let total_idxs: u64 = 0u64
+    for pi in 0u64..parts.len {
+        let mi = parts[pi].mesh_idx
+        if mi >= meshes.len { continue }
+        for k in 0u64..meshes[mi].prims.len() {
+            let pr = meshes[mi].prims[k]
+            if pr.pos_acc < 0 || pr.norm_acc < 0 || pr.idx_acc < 0 { continue }
+            total_verts = total_verts + accessors[pr.pos_acc.to_u64()].count
+            total_idxs = total_idxs + accessors[pr.idx_acc.to_u64()].count
+        }
+    }
+    if total_verts == 0u64 || total_idxs == 0u64 {
+        return false
+    }
+
+    // Mesh record header: [mesh_slot_id: u32, vert_count: u32, idx_count: u32]
+    // followed by vert_count * 12 f32 (pos3, norm3, color3, finish3) + idx_count * u32 indices
+    push_u32_le(mut out_meshes, mesh_slot_id)
+    push_u32_le(mut out_meshes, total_verts.to_u32())
+    push_u32_le(mut out_meshes, total_idxs.to_u32())
+
+    let idx_buf = Vec.with_capacity<u32>(total_idxs)
+    let base_v: u32 = 0u32
+
+    for pi in 0u64..parts.len {
+        let mi = parts[pi].mesh_idx
+        if mi >= meshes.len { continue }
+        let rel = parts[pi].rel_mat
+        let inv = rel.invert()
+        for k in 0u64..meshes[mi].prims.len() {
+            let pr = meshes[mi].prims[k]
+            if pr.pos_acc < 0 || pr.norm_acc < 0 || pr.idx_acc < 0 { continue }
+            let pa = accessors[pr.pos_acc.to_u64()]
+            let na = accessors[pr.norm_acc.to_u64()]
+            let ia = accessors[pr.idx_acc.to_u64()]
+            let pv = views[pa.view.to_u64()]
+            let nv = views[na.view.to_u64()]
+            let iv = views[ia.view.to_u64()]
+            let p_stride = if pv.stride > 0u64 { pv.stride } else { 12u64 }
+            let n_stride = if nv.stride > 0u64 { nv.stride } else { 12u64 }
+            let i_stride = if iv.stride > 0u64 { iv.stride } else if ia.comp_type == 5125u64 { 4u64 } else { 2u64 }
+            let p_base = pv.offset + pa.offset
+            let n_base = nv.offset + na.offset
+            let i_base = iv.offset + ia.offset
+
+            let mat = if pr.mat_idx >= 0 && pr.mat_idx.to_u64() < mats.len {
+                mats[pr.mat_idx.to_u64()]
+            } else {
+                GlbMat { r: 1.0f32, g: 1.0f32, b: 1.0f32, metal: 0.0f32, rough: 0.5f32, glow: 0.0f32 }
+            }
+
+            for vi in 0u64..pa.count {
+                let po = p_base + vi * p_stride
+                let no = n_base + vi * n_stride
+                let lp = vec3(read_f32_le(bin, po), read_f32_le(bin, po + 4u64), read_f32_le(bin, po + 8u64))
+                let ln = vec3(read_f32_le(bin, no), read_f32_le(bin, no + 4u64), read_f32_le(bin, no + 8u64))
+                let wp = rel.transform_point(lp)
+                let wn = vec3(
+                    inv.m[0] * ln.x + inv.m[1] * ln.y + inv.m[2] * ln.z,
+                    inv.m[4] * ln.x + inv.m[5] * ln.y + inv.m[6] * ln.z,
+                    inv.m[8] * ln.x + inv.m[9] * ln.y + inv.m[10] * ln.z,
+                ).norm()
+                push_f32_le(mut out_meshes, wp.x)
+                push_f32_le(mut out_meshes, wp.y)
+                push_f32_le(mut out_meshes, wp.z)
+                push_f32_le(mut out_meshes, wn.x)
+                push_f32_le(mut out_meshes, wn.y)
+                push_f32_le(mut out_meshes, wn.z)
+                push_f32_le(mut out_meshes, mat.r)
+                push_f32_le(mut out_meshes, mat.g)
+                push_f32_le(mut out_meshes, mat.b)
+                push_f32_le(mut out_meshes, mat.metal)
+                push_f32_le(mut out_meshes, mat.rough)
+                push_f32_le(mut out_meshes, mat.glow)
+            }
+
+            for ii in 0u64..ia.count {
+                let io = i_base + ii * i_stride
+                let raw_i = if ia.comp_type == 5125u64 {
+                    read_u32_le(bin, io)
+                } else {
+                    read_u16_le(bin, io).to_u32()
+                }
+                idx_buf.push(base_v + raw_i)
+            }
+            base_v = base_v + pa.count.to_u32()
+        }
+    }
+
+    for ii in 0u64..idx_buf.len() {
+        push_u32_le(mut out_meshes, idx_buf[ii])
+    }
+    true
+}
+
+priv fn prepare_joint_recursive(
+    nodes: [GlbNode],
+    worlds: [Mat4],
+    meshes: [GlbMesh],
+    accessors: [GlbAccessor],
+    views: [GlbView],
+    mats: [GlbMat],
+    bin: [u8],
+    node_idx: u64,
+    joint_id: u8,
+    parent_joint: i32,
+    mut next_mesh_slot: u32,
+    mut skel: FighterSkeleton,
+    mut out_meshes: std.bytes.Bytes,
+    mut mesh_count: u32,
+) {
+    let nd = nodes[node_idx]
+    let inv_joint = worlds[node_idx].invert()
+    let parts = Vec.new<MeshPart>()
+    let child_joints = Vec.new<(u64, u8)>()
+
+    if nd.mesh >= 0 {
+        parts.push(MeshPart { mesh_idx: nd.mesh.to_u64(), rel_mat: Mat4.identity() })
+    }
+    for ci in 0u64..nd.children.len() {
+        collect_joint_parts(nodes, worlds, nd.children[ci], inv_joint, mut parts, mut child_joints)
+    }
+
+    let slot_id: i32 = -1i32
+    if !parts.is_empty() {
+        let cand = next_mesh_slot
+        if bake_parts_into_stream(parts.view_of(), meshes, accessors, views, mats, bin, cand, mut out_meshes) {
+            slot_id = cand.to_i32()
+            next_mesh_slot = next_mesh_slot + 1u32
+            mesh_count = mesh_count + 1u32
+        }
+    }
+
+    skel.joints[joint_id.to_u64()] = JointRest {
+        exists: true,
+        parent: parent_joint,
+        pos: nd.pos,
+        quat: nd.quat,
+        mesh_id: slot_id,
+    }
+
+    for i in 0u64..child_joints.len() {
+        let (cnode, cjid) = child_joints[i]
+        prepare_joint_recursive(
+            nodes, worlds, meshes, accessors, views, mats, bin,
+            cnode, cjid, joint_id.to_i32(),
+            mut next_mesh_slot, mut skel, mut out_meshes, mut mesh_count,
+        )
+    }
+}
+
+/// Parses a .glb fighter binary in pure Blood, returning its FighterSkeleton and
+/// writing all batched GPU mesh buffers into `out_meshes` (prefixed with u32 mesh_count).
+pub fn parse_fighter_glb(
+    glb: [u8],
+    base_mesh_slot: u32,
+    mut out_meshes: std.bytes.Bytes,
+) -> FighterSkeleton fails { std.Malformed } {
+    if glb.len < 28u64 {
+        fail std.Malformed { at: 0 }
+    }
+    let magic = read_u32_le(glb, 0u64)
+    if magic != 0x4654_6C67u32 { // "glTF"
+        fail std.Malformed { at: 0 }
+    }
+    let json_len = read_u32_le(glb, 12u64).to_u64()
+    let json_type = read_u32_le(glb, 16u64)
+    if json_type != 0x4E4F_534Au32 || 20u64 + json_len > glb.len {
+        fail std.Malformed { at: 12 }
+    }
+    let json_slice = glb[20u64..(20u64 + json_len)]
+    let bin_hdr = 20u64 + json_len
+    if bin_hdr + 8u64 > glb.len {
+        fail std.Malformed { at: bin_hdr }
+    }
+    let bin_len = read_u32_le(glb, bin_hdr).to_u64()
+    let bin_start = bin_hdr + 8u64
+    let bin_end = if bin_start + bin_len <= glb.len { bin_start + bin_len } else { glb.len }
+    let bin_slice = glb[bin_start..bin_end]
+
+    let root = try { std.json.Value.parse_bytes(json_slice)? } catch {
+        std.json.Bad { .. } => fail std.Malformed { at: 20 },
+    }
+    let mats = parse_materials(root)
+    let views = parse_views(root)
+    let accessors = parse_accessors(root)
+    let meshes = parse_meshes(root)
+    let nodes = parse_nodes(root)
+
+    // Compute world matrices for all scene roots
+    let worlds = Vec.with_capacity<Mat4>(nodes.len())
+    for _i in 0u64..nodes.len() { worlds.push(Mat4.identity()) }
+
+    let is_child = Vec.with_capacity<bool>(nodes.len())
+    for _i in 0u64..nodes.len() { is_child.push(false) }
+    for i in 0u64..nodes.len() {
+        for j in 0u64..nodes[i].children.len() {
+            let c = nodes[i].children[j]
+            if c < nodes.len() { is_child[c] = true }
+        }
+    }
+    for i in 0u64..nodes.len() {
+        if !is_child[i] {
+            compute_world_mats(nodes.view_of(), i, Mat4.identity(), mut worlds)
+        }
+    }
+
+    // Find "Body" root joint
+    let body_idx: i64 = -1i64
+    for i in 0u64..nodes.len() {
+        if nodes[i].name == "Body" {
+            body_idx = i.to_i64()
+            break
+        }
+    }
+    if body_idx < 0 {
+        fail std.Malformed { at: 0 }
+    }
+
+    let skel = FighterSkeleton.empty()
+    let body_buf = std.bytes.Bytes.new()
+    let next_slot = base_mesh_slot
+    let mesh_count: u32 = 0u32
+    prepare_joint_recursive(
+        nodes.view_of(), worlds.view_of(), meshes.view_of(), accessors.view_of(), views.view_of(), mats.view_of(),
+        bin_slice, body_idx.to_u64(), J_BODY, -1i32,
+        mut next_slot, mut skel, mut body_buf, mut mesh_count,
+    )
+    skel.loaded = true
+
+    push_u32_le(mut out_meshes, mesh_count)
+    out_meshes.push_bytes(body_buf.view_of())
+    skel
+}

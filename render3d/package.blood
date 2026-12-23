@@ -1,0 +1,6 @@
+Package {
+    name: "beatblood_render3d"
+    deps: [
+        Dep { name: "beatblood_core", source: .Path { path: "../core" } }
+    ]
+}
