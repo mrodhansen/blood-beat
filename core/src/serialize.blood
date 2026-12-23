@@ -1,0 +1,215 @@
+namespace beatblood_core
+
+priv fn push_f64_2dp(mut b: std.bytes.Bytes, v: f64) {
+    let neg = v < 0.0
+    let av = if neg { -v } else { v }
+    let scaled = round_i64(av * 100.0)
+    let whole = scaled / 100
+    let frac = scaled % 100
+    if neg && scaled > 0 {
+        b.push_str("-")
+    }
+    b.push_i64(whole)
+    b.push_str(".")
+    if frac < 10 {
+        b.push_str("0")
+    }
+    b.push_i64(frac)
+}
+
+priv fn push_bool(mut b: std.bytes.Bytes, v: bool) {
+    if v { b.push_str("true") } else { b.push_str("false") }
+}
+
+priv fn push_player_json(mut b: std.bytes.Bytes, p: PlayerState) {
+    b.push_str("{\"id\":")
+    b.push_u64(p.id.to_u64())
+    b.push_str(",\"character\":\"")
+    b.push_str(p.character.code())
+    b.push_str("\",\"x\":")
+    b.push_i64(p.x)
+    b.push_str(",\"z\":")
+    b.push_i64(p.z)
+    b.push_str(",\"hp\":")
+    b.push_i64(p.hp)
+    b.push_str(",\"maxHp\":")
+    b.push_i64(p.max_hp)
+    b.push_str(",\"score\":")
+    b.push_i64(p.score)
+    b.push_str(",\"hype\":")
+    b.push_i64(p.hype)
+    b.push_str(",\"combo\":")
+    b.push_i64(p.combo)
+    b.push_str(",\"selectedAbility\":")
+    b.push_u64(p.selected_ability.to_u64())
+    b.push_str(",\"lastGrade\":\"")
+    b.push_str(p.last_grade.code())
+    b.push_str("\",\"gradeTimerMs\":")
+    push_f64_2dp(mut b, p.grade_timer_ms)
+    b.push_str(",\"hitFlashMs\":")
+    push_f64_2dp(mut b, p.hit_flash_ms)
+    b.push_str(",\"castFlashMs\":")
+    push_f64_2dp(mut b, p.cast_flash_ms)
+    b.push_str(",\"reflectBeats\":")
+    b.push_i64(p.reflect_beats)
+    b.push_str(",\"overclockShots\":")
+    b.push_i64(p.overclock_shots)
+    b.push_str(",\"fnf\":{\"active\":")
+    push_bool(mut b, p.fnf.active)
+    b.push_str(",\"abilitySlot\":")
+    b.push_u64(p.fnf.ability_slot.to_u64())
+    b.push_str(",\"abilityName\":\"")
+    b.push_str(ability_name(p.character, p.fnf.ability_slot))
+    b.push_str("\",\"startMs\":")
+    push_f64_2dp(mut b, p.fnf.start_ms)
+    b.push_str(",\"endMs\":")
+    push_f64_2dp(mut b, p.fnf.end_ms)
+    b.push_str(",\"hits\":")
+    b.push_i64(p.fnf.hits)
+    b.push_str(",\"misses\":")
+    b.push_i64(p.fnf.misses)
+    b.push_str(",\"notes\":[")
+    for i in 0u64..p.fnf.notes.len() {
+        if i > 0u64 { b.push_str(",") }
+        let n = p.fnf.notes[i]
+        b.push_str("{\"lane\":")
+        b.push_u64(n.lane.to_u64())
+        b.push_str(",\"targetMs\":")
+        push_f64_2dp(mut b, n.target_ms)
+        b.push_str(",\"degree\":")
+        b.push_i64(n.scale_degree)
+        b.push_str(",\"status\":\"")
+        b.push_str(n.status.code())
+        b.push_str("\"}")
+    }
+    b.push_str("]}}")
+}
+
+/// Serializes the full MatchState snapshot to compact JSON bytes for WASM and WebSocket clients.
+pub fn MatchState.write_json(s: MatchState, mut b: std.bytes.Bytes) {
+    let period = beat_period_ms(s.bpm)
+    let beat_float = s.song_time_ms / period
+    let beat_idx = floor_i64(beat_float)
+    let beat_phase = beat_float - beat_idx.to_f64()
+
+    b.push_str("{\"mode\":")
+    b.push_u64(s.mode.to_u8().to_u64())
+    b.push_str(",\"phase\":\"")
+    b.push_str(s.phase.code())
+    b.push_str("\",\"trackId\":")
+    b.push_u64(s.track_id.to_u64())
+    b.push_str(",\"bpm\":")
+    push_f64_2dp(mut b, s.bpm)
+    b.push_str(",\"songTimeMs\":")
+    push_f64_2dp(mut b, s.song_time_ms)
+    b.push_str(",\"beatIndex\":")
+    b.push_i64(beat_idx)
+    b.push_str(",\"beatPhase\":")
+    push_f64_2dp(mut b, beat_phase)
+    b.push_str(",\"phaseTimerMs\":")
+    push_f64_2dp(mut b, s.phase_timer_ms)
+    b.push_str(",\"round\":")
+    b.push_i64(s.round)
+    b.push_str(",\"winner\":")
+    b.push_i64(s.winner)
+    b.push_str(",\"roundWinner\":")
+    b.push_i64(s.round_winner)
+    b.push_str(",\"winScore\":")
+    b.push_i64(WIN_SCORE)
+
+    b.push_str(",\"players\":[")
+    for i in 0u64..s.players.len() {
+        if i > 0u64 { b.push_str(",") }
+        push_player_json(mut b, s.players[i])
+    }
+    b.push_str("]")
+
+    b.push_str(",\"barriers\":[")
+    for i in 0u64..s.barriers.len() {
+        if i > 0u64 { b.push_str(",") }
+        let bar = s.barriers[i]
+        b.push_str("{\"id\":")
+        b.push_u64(bar.id)
+        b.push_str(",\"owner\":")
+        b.push_u64(bar.owner.to_u64())
+        b.push_str(",\"x\":")
+        b.push_i64(bar.x)
+        b.push_str(",\"z\":")
+        b.push_i64(bar.z)
+        b.push_str(",\"hp\":")
+        b.push_i64(bar.hp)
+        b.push_str(",\"maxHp\":")
+        b.push_i64(bar.max_hp)
+        b.push_str(",\"fortified\":")
+        push_bool(mut b, bar.fortified)
+        b.push_str(",\"pulseMs\":")
+        push_f64_2dp(mut b, bar.pulse_ms)
+        b.push_str("}")
+    }
+    b.push_str("]")
+
+    b.push_str(",\"bullets\":[")
+    for i in 0u64..s.bullets.len() {
+        if i > 0u64 { b.push_str(",") }
+        let bul = s.bullets[i]
+        b.push_str("{\"id\":")
+        b.push_u64(bul.id)
+        b.push_str(",\"owner\":")
+        b.push_u64(bul.owner.to_u64())
+        b.push_str(",\"x\":")
+        b.push_i64(bul.x)
+        b.push_str(",\"z\":")
+        push_f64_2dp(mut b, bul.z_pos)
+        b.push_str(",\"dir\":")
+        push_f64_2dp(mut b, bul.dir_z)
+        b.push_str(",\"dmg\":")
+        b.push_i64(bul.damage)
+        b.push_str(",\"piercing\":")
+        push_bool(mut b, bul.piercing)
+        b.push_str(",\"kind\":\"")
+        b.push_str(bul.kind.code())
+        b.push_str("\"}")
+    }
+    b.push_str("]")
+
+    b.push_str(",\"hazards\":[")
+    for i in 0u64..s.hazards.len() {
+        if i > 0u64 { b.push_str(",") }
+        let hz = s.hazards[i]
+        let rem = hz.trigger_ms - s.song_time_ms
+        b.push_str("{\"id\":")
+        b.push_u64(hz.id)
+        b.push_str(",\"owner\":")
+        b.push_u64(hz.owner.to_u64())
+        b.push_str(",\"x\":")
+        b.push_i64(hz.x)
+        b.push_str(",\"z\":")
+        b.push_i64(hz.z)
+        b.push_str(",\"remMs\":")
+        push_f64_2dp(mut b, if rem < 0.0 { 0.0 } else { rem })
+        b.push_str(",\"warnMs\":")
+        push_f64_2dp(mut b, hz.warn_ms)
+        b.push_str("}")
+    }
+    b.push_str("]")
+
+    b.push_str(",\"events\":[")
+    for i in 0u64..s.events.len() {
+        if i > 0u64 { b.push_str(",") }
+        let ev = s.events[i]
+        b.push_str("{\"kind\":\"")
+        b.push_str(event_kind_code(ev.kind))
+        b.push_str("\",\"actor\":")
+        b.push_u64(ev.actor.to_u64())
+        b.push_str(",\"x\":")
+        b.push_i64(ev.x)
+        b.push_str(",\"z\":")
+        push_f64_2dp(mut b, ev.z_x100.to_f64() / 100.0)
+        b.push_str(",\"value\":")
+        b.push_i64(ev.value)
+        b.push_str(",\"extra\":")
+        b.push_i64(ev.extra)
+        b.push_str("}")
+    }
+    b.push_str("]}")
+}

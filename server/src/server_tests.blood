@@ -1,0 +1,61 @@
+namespace beatblood_server
+
+test "rfc6455 websocket accept key matches standard test vector" {
+    // Official RFC 6455 Section 4.2.2 example key & expected accept value
+    let accept = ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==")
+    assert accept == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+}
+
+test "websocket masked frame decode and text encode round-trip" {
+    let raw = std.bytes.Bytes.new()
+    // FIN=1, opcode=1 (text)
+    raw.push_byte(0x81u8)
+    // MASK=1, len=4
+    raw.push_byte(0x84u8)
+    // Mask key
+    raw.push_byte(0x37u8)
+    raw.push_byte(0xfau8)
+    raw.push_byte(0x21u8)
+    raw.push_byte(0x3du8)
+    // Masked "ping"
+    raw.push_byte(112u8 ^ 0x37u8)
+    raw.push_byte(105u8 ^ 0xfau8)
+    raw.push_byte(110u8 ^ 0x21u8)
+    raw.push_byte(103u8 ^ 0x3du8)
+
+    let res = ws_try_decode(raw.view_of())
+    match move res {
+        WsDecodeResult.Frame { opcode, payload, consumed } => {
+            assert opcode == 1u8
+            assert consumed == 10u64
+            let txt = std.text.from_utf8(payload)?
+            assert txt == "ping"
+        }
+        _ => { assert false }
+    }
+}
+
+test "static file sanitizer blocks path traversal" {
+    assert sanitize_web_path("/").is_some()
+    assert sanitize_web_path("/assets/sprites/vex_idle.png").is_some()
+    assert sanitize_web_path("/../etc/passwd").is_none()
+    assert sanitize_web_path("/assets/../../secret").is_none()
+}
+
+test "room manager creates joins and simulates online match" {
+    let rm = RoomManager.new(99u64)
+    let out = Vec.new<OutMsg>()
+    rm.handle_message(1u64, "{\"type\":\"create\",\"char\":0,\"track\":1}", mut out)
+    assert rm.rooms.len() == 1u64
+    assert out.len() == 1u64
+    let code = rm.rooms[0u64].code.clone()
+
+    out.clear()
+    rm.handle_message(2u64, "{\"type\":\"join\",\"code\":\"${code}\",\"char\":2}", mut out)
+    assert rm.rooms[0u64].started
+    assert out.len() == 4u64
+
+    out.clear()
+    rm.tick_all(50.0, mut out)
+    assert out.len() == 2u64
+}

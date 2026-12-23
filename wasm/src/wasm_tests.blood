@@ -1,0 +1,41 @@
+namespace beatblood_wasm
+
+test "wasm packed state round-trip works" {
+    let state_a = Vec.new<u8>()
+    let state_b = Vec.new<u8>()
+    let json_buf = Vec.new<u8>()
+    for _i in 0u64..8192u64 {
+        state_a.push(0u8)
+        state_b.push(0u8)
+    }
+    for _i in 0u64..65536u64 {
+        json_buf.push(0u8)
+    }
+
+    let jlen: u32 = 0u32
+    let slen = bb_new_match(
+        0u32,
+        0u32,
+        1u32,
+        1u32,
+        1u32,
+        12345u32,
+        mut state_a.items.slice_mut(0u64, 8192u64),
+        mut json_buf.items.slice_mut(0u64, 65536u64),
+        mut jlen,
+    )
+    assert slen > 0
+    assert jlen > 20u32
+
+    let slen2 = bb_tick(
+        state_a.view_of()[0u64..slen.to_u64()],
+        50.0,
+        mut state_b.items.slice_mut(0u64, 8192u64),
+        mut json_buf.items.slice_mut(0u64, 65536u64),
+        mut jlen,
+    )
+    assert slen2 > 0
+    let txt = std.text.from_utf8_slice(json_buf.view_of()[0u64..jlen.to_u64()])?
+    assert txt.contains("\"bpm\":128.00")
+    assert txt.contains("\"songTimeMs\":50.00")
+}

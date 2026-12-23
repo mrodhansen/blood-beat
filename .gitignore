@@ -1,0 +1,4 @@
+.blood/
+dist/
+web/assets/.production/
+*.DS_Store

@@ -1,0 +1,128 @@
+namespace beatblood_wasm
+
+priv fn copy_slice_out(src: [u8], mut dst: [u8]) -> i32 {
+    if src.len > dst.len {
+        return -(src.len.to_i32())
+    }
+    for i in 0u64..src.len {
+        dst[i] = src[i]
+    }
+    src.len.to_i32()
+}
+
+priv fn pack_state_out(s: beatblood_core.MatchState, mut dst: [u8]) -> i32 {
+    let packed = Vec.new<u8>()
+    s.pack(mut packed.items)
+    copy_slice_out(packed.view_of(), mut dst)
+}
+
+priv fn unpack_state(data: [u8]) -> beatblood_core.MatchState fails { bind.TooLarge, std.Malformed } {
+    let r = bind.reader(data)?
+    let st: beatblood_core.MatchState = bind.Pack.unpack(data, mut r)?
+    bind.finished(data, r)?
+    st
+}
+
+/// Initializes a new MatchState and writes packed binary state into `out_state` and JSON snapshot into `out_json`.
+/// Returns `out_state_len` (> 0) on success, writes `out_json_len`, or returns negative on error/buffer too small.
+@export("bb_new_match")
+pub fn bb_new_match(
+    mode: u32,
+    p1_char: u32,
+    p2_char: u32,
+    track_id: u32,
+    cpu_diff: u32,
+    seed: u32,
+    mut out_state: [u8],
+    mut out_json: [u8],
+    mut out_json_len: u32,
+) -> i32 {
+    let st = beatblood_core.MatchState.new(
+        beatblood_core.GameMode.from_u8(mode.to_u8()),
+        beatblood_core.CharacterId.from_u8(p1_char.to_u8()),
+        beatblood_core.CharacterId.from_u8(p2_char.to_u8()),
+        track_id.to_u8(),
+        cpu_diff.to_u8(),
+        seed.to_u64() + 0x9E37_79B9u64,
+    )
+    let jbuf = std.bytes.Bytes.new()
+    st.write_json(mut jbuf)
+    let jn = copy_slice_out(jbuf.view_of(), mut out_json)
+    if jn < 0 {
+        out_json_len = (-jn).to_u32()
+        return -2
+    }
+    out_json_len = jn.to_u32()
+    pack_state_out(st, mut out_state)
+}
+
+/// Applies a player action wire code to the packed MatchState, returning updated packed state + JSON.
+@export("bb_apply_action")
+pub fn bb_apply_action(
+    in_state: [u8],
+    actor: u32,
+    action_code: u32,
+    mut out_state: [u8],
+    mut out_json: [u8],
+    mut out_json_len: u32,
+) -> i32 {
+    let st_opt = try { Option.Some(unpack_state(in_state)?) } catch {
+        bind.TooLarge { .. } => Option<beatblood_core.MatchState>.None,
+        std.Malformed { .. } => Option<beatblood_core.MatchState>.None,
+    }
+    let .Some(st) = move st_opt else { return -1 }
+    if beatblood_core.ActionKind.from_wire(action_code.to_u8()) is .Some(act) {
+        st.apply_action(actor.to_u8(), act)
+    }
+    let jbuf = std.bytes.Bytes.new()
+    st.write_json(mut jbuf)
+    let jn = copy_slice_out(jbuf.view_of(), mut out_json)
+    if jn < 0 {
+        out_json_len = (-jn).to_u32()
+        return -2
+    }
+    out_json_len = jn.to_u32()
+    pack_state_out(st, mut out_state)
+}
+
+/// Advances the packed MatchState by `dt_ms` milliseconds, returning updated packed state + JSON.
+@export("bb_tick")
+pub fn bb_tick(
+    in_state: [u8],
+    dt_ms: f64,
+    mut out_state: [u8],
+    mut out_json: [u8],
+    mut out_json_len: u32,
+) -> i32 {
+    let st_opt = try { Option.Some(unpack_state(in_state)?) } catch {
+        bind.TooLarge { .. } => Option<beatblood_core.MatchState>.None,
+        std.Malformed { .. } => Option<beatblood_core.MatchState>.None,
+    }
+    let .Some(st) = move st_opt else { return -1 }
+    st.tick(dt_ms)
+    let jbuf = std.bytes.Bytes.new()
+    st.write_json(mut jbuf)
+    let jn = copy_slice_out(jbuf.view_of(), mut out_json)
+    if jn < 0 {
+        out_json_len = (-jn).to_u32()
+        return -2
+    }
+    out_json_len = jn.to_u32()
+    pack_state_out(st, mut out_state)
+}
+
+/// Snapshots the packed MatchState to JSON without advancing time.
+@export("bb_snapshot")
+pub fn bb_snapshot(
+    in_state: [u8],
+    mut out_json: [u8],
+) -> i32 {
+    let st_opt = try { Option.Some(unpack_state(in_state)?) } catch {
+        bind.TooLarge { .. } => Option<beatblood_core.MatchState>.None,
+        std.Malformed { .. } => Option<beatblood_core.MatchState>.None,
+    }
+    let .Some(st) = move st_opt else { return -1 }
+    let jbuf = std.bytes.Bytes.new()
+    st.write_json(mut jbuf)
+    copy_slice_out(jbuf.view_of(), mut out_json)
+}

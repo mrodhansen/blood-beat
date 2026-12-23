@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BEATBLOOD — Tactical 5×5 Rhythm Arena (Written in Blood)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-[#070612] text-white overflow-hidden select-none font-sans">
+  <!-- Full-bleed 3D 3rd-person locked-camera WebGL stage -->
+  <div id="viewport3d" class="fixed inset-0 z-0"></div>
+
+  <!-- In-Match HUD -->
+  <div id="hudRoot" class="hidden fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-4">
+    <!-- Top Fighter Status Bar -->
+    <div class="flex items-start justify-between gap-4">
+      <!-- Player 1 Status -->
+      <div class="w-80 bg-slate-950/85 backdrop-blur border border-cyan-500/40 rounded-2xl p-3 pointer-events-auto">
+        <div class="flex items-center gap-3">
+          <img id="hudP1Portrait" class="w-12 h-12 rounded-xl object-cover border border-cyan-400/60 bg-slate-900" alt="P1" />
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center justify-between">
+              <span id="hudP1Name" class="font-black text-sm tracking-wider text-cyan-300">VEX (P1)</span>
+              <div id="hudP1Pips" class="flex items-center gap-1.5"></div>
+            </div>
+            <div class="mt-1.5 h-3 bg-slate-900 rounded-full overflow-hidden border border-slate-700">
+              <div id="hudP1HpBar" class="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-100" style="width:100%"></div>
+            </div>
+            <div class="flex items-center justify-between mt-1 text-[11px] font-mono">
+              <span id="hudP1HpText" class="text-slate-200">100/100</span>
+              <span id="hudP1Combo" class="text-amber-300 font-bold"></span>
+            </div>
+            <div class="mt-1 h-1.5 bg-slate-900 rounded-full overflow-hidden">
+              <div id="hudP1HypeBar" class="h-full bg-gradient-to-r from-amber-400 to-fuchsia-500 transition-all duration-100" style="width:20%"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Center Round / BPM / Controls -->
+      <div class="flex flex-col items-center gap-1.5 pointer-events-auto">
+        <div class="bg-slate-950/85 backdrop-blur border border-slate-700/80 rounded-full px-5 py-1.5 flex items-center gap-4">
+          <span id="hudRound" class="font-black tracking-widest text-xs text-amber-300">ROUND 1</span>
+          <span class="text-slate-600">|</span>
+          <span id="hudBpm" class="font-mono text-xs text-cyan-300">128 BPM</span>
+          <span class="text-slate-600">|</span>
+          <button id="muteBtn" type="button" class="text-[11px] font-bold text-slate-300 hover:text-white">AUDIO ON</button>
+          <button id="backLobbyBtn" type="button" class="text-[11px] font-bold text-rose-400 hover:text-rose-300">LOBBY</button>
+        </div>
+      </div>
+
+      <!-- Player 2 Status -->
+      <div class="w-80 bg-slate-950/85 backdrop-blur border border-rose-500/40 rounded-2xl p-3 pointer-events-auto">
+        <div class="flex items-center gap-3 flex-row-reverse">
+          <img id="hudP2Portrait" class="w-12 h-12 rounded-xl object-cover border border-rose-400/60 bg-slate-900" alt="P2" />
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center justify-between">
+              <div id="hudP2Pips" class="flex items-center gap-1.5"></div>
+              <span id="hudP2Name" class="font-black text-sm tracking-wider text-rose-300">BASTION (CPU)</span>
+            </div>
+            <div class="mt-1.5 h-3 bg-slate-900 rounded-full overflow-hidden border border-slate-700">
+              <div id="hudP2HpBar" class="h-full bg-gradient-to-l from-rose-500 to-amber-400 transition-all duration-100 ml-auto" style="width:100%"></div>
+            </div>
+            <div class="flex items-center justify-between mt-1 text-[11px] font-mono">
+              <span id="hudP2Combo" class="text-amber-300 font-bold"></span>
+              <span id="hudP2HpText" class="text-slate-200">100/100</span>
+            </div>
+            <div class="mt-1 h-1.5 bg-slate-900 rounded-full overflow-hidden">
+              <div id="hudP2HypeBar" class="h-full bg-gradient-to-l from-amber-400 to-fuchsia-500 transition-all duration-100 ml-auto" style="width:20%"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Real-Time Friday Night Funkin' Side Lanes (active while 3D arena runs live!) -->
+    <div id="fnfWrapP2" class="hidden fixed left-5 top-1/2 -translate-y-1/2 rounded-2xl overflow-hidden border-2 border-rose-400/80 shadow-2xl shadow-rose-500/30">
+      <div class="bg-rose-950/90 px-3 py-1 text-[10px] font-black tracking-widest text-rose-200 flex justify-between">
+        <span>P2 REAL-TIME FNF SOLO</span>
+        <span>HYPE CAST</span>
+      </div>
+      <canvas id="fnfCanvasP2" width="236" height="390" class="block"></canvas>
+    </div>
+
+    <div id="fnfWrapP1" class="hidden fixed right-5 top-1/2 -translate-y-1/2 rounded-2xl overflow-hidden border-2 border-cyan-400/80 shadow-2xl shadow-cyan-500/30">
+      <div class="bg-cyan-950/90 px-3 py-1 text-[10px] font-black tracking-widest text-cyan-200 flex justify-between">
+        <span>P1 REAL-TIME FNF SOLO</span>
+        <span>ABILITY KEY TO CANCEL</span>
+      </div>
+      <canvas id="fnfCanvasP1" width="236" height="390" class="block"></canvas>
+    </div>
+
+    <!-- Center Announcement Banner -->
+    <div id="centerBanner" class="hidden fixed left-1/2 top-24 -translate-x-1/2 text-3xl md:text-4xl font-black tracking-widest drop-shadow-[0_4px_18px_rgba(0,0,0,0.95)] text-center"></div>
+
+    <!-- Bottom Rhythm Beat Bar + Ability Selector -->
+    <div class="flex flex-col items-center gap-2 pb-1">
+      <div id="beatGradeLabel" class="h-5 text-sm font-black tracking-widest drop-shadow"></div>
+      <!-- Converging Beat Timing Rail -->
+      <div class="relative w-96 max-w-[90vw] h-9 bg-slate-950/85 backdrop-blur border border-slate-700/80 rounded-full flex items-center justify-center overflow-hidden">
+        <div class="absolute inset-x-4 h-0.5 bg-slate-700/80"></div>
+        <div id="beatLeftMarker" class="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-6 rounded-full bg-cyan-400 shadow-lg shadow-cyan-400/70" style="left:10%"></div>
+        <div id="beatRightMarker" class="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-6 rounded-full bg-rose-400 shadow-lg shadow-rose-400/70" style="left:90%"></div>
+        <div id="beatCenterDiamond" class="w-5 h-5 rotate-45 border-2 bg-slate-900 border-cyan-400"></div>
+      </div>
+
+      <!-- Ability Cards -->
+      <div id="abilityBar" class="flex flex-wrap items-center justify-center gap-2 pointer-events-auto"></div>
+      <div id="controlsHint" class="text-[11px] font-mono text-slate-300 bg-slate-950/75 px-3 py-1 rounded-full border border-slate-800"></div>
+    </div>
+  </div>
+
+  <!-- Match Over Modal -->
+  <div id="matchOverOverlay" class="hidden fixed inset-0 z-30 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-950 border border-amber-400/60 rounded-3xl p-8 max-w-md w-full text-center shadow-2xl">
+      <div class="text-xs font-mono tracking-widest text-amber-300 mb-2">MATCH COMPLETE</div>
+      <h2 id="matchOverTitle" class="text-3xl font-black tracking-wide text-white mb-2">PLAYER 1 WINS!</h2>
+      <p id="matchOverScore" class="font-mono text-cyan-300 text-lg mb-6"></p>
+      <div class="flex gap-3 justify-center">
+        <button id="rematchBtn" type="button" class="px-6 py-3 rounded-xl font-black bg-gradient-to-r from-cyan-500 to-fuchsia-500 hover:brightness-110 text-white">REMATCH</button>
+        <button id="matchOverLobbyBtn" type="button" class="px-6 py-3 rounded-xl font-bold bg-slate-900 border border-slate-700 hover:border-slate-500 text-slate-200">LOBBY</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Title & Character Select Lobby Overlay -->
+  <div id="lobbyOverlay" class="fixed inset-0 z-20 bg-slate-950/78 backdrop-blur-md overflow-y-auto flex items-center justify-center p-4">
+    <div class="max-w-5xl w-full bg-slate-950/92 border border-slate-800 rounded-3xl p-6 md:p-8 shadow-2xl space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+        <div>
+          <h1 class="text-4xl md:text-5xl font-black tracking-tight bg-gradient-to-r from-cyan-400 via-fuchsia-400 to-amber-300 bg-clip-text text-transparent">
+            BEATBLOOD
+          </h1>
+          <p class="text-sm text-slate-400 mt-1">
+            Dual 5×5 Tactical Rhythm Arena · Real-Time Friday Night Funkin' Abilities · Written in Blood → WebAssembly
+          </p>
+        </div>
+        <span id="wasmBadge" class="text-[11px] font-mono px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40">
+          LOADING BLOOD WASM...
+        </span>
+      </div>
+
+      <!-- Mode Selector -->
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap gap-2">
+          <button type="button" data-mode="0">1P vs CPU</button>
+          <button type="button" data-mode="1">2P Local Keyboard</button>
+          <button type="button" data-mode="2">Online Multiplayer (Blood Server)</button>
+        </div>
+        <div id="cpuDiffWrap" class="flex items-center gap-2">
+          <span class="text-xs font-mono text-slate-400">CPU:</span>
+          <button type="button" data-diff="0" class="px-3 py-1.5 rounded-lg text-xs font-bold border bg-slate-950 border-slate-800 text-slate-400">CHILL</button>
+          <button type="button" data-diff="1" class="px-3 py-1.5 rounded-lg text-xs font-bold border bg-amber-500/20 border-amber-400 text-amber-200">GROOVE</button>
+          <button type="button" data-diff="2" class="px-3 py-1.5 rounded-lg text-xs font-bold border bg-slate-950 border-slate-800 text-slate-400">HYPER</button>
+        </div>
+      </div>
+
+      <!-- Character Select -->
+      <div class="grid md:grid-cols-2 gap-5">
+        <div class="space-y-2">
+          <div id="p1PickerLabel" class="text-xs font-black tracking-widest text-cyan-300">YOUR CHARACTER</div>
+          <div id="p1CharPicker" class="grid gap-2.5"></div>
+        </div>
+        <div id="p2PickerWrap" class="space-y-2">
+          <div id="p2PickerLabel" class="text-xs font-black tracking-widest text-rose-300">CPU OPPONENT CHARACTER</div>
+          <div id="p2CharPicker" class="grid gap-2.5"></div>
+        </div>
+      </div>
+
+      <!-- Soundtrack Picker -->
+      <div class="space-y-2">
+        <div class="text-xs font-black tracking-widest text-fuchsia-300">ARENA SOUNDTRACK (LIVE SYNTH + HARMONIZED FNF SOLOS)</div>
+        <div id="trackPicker" class="grid sm:grid-cols-3 gap-2.5"></div>
+      </div>
+
+      <!-- Local Start CTA -->
+      <div id="localStartWrap" class="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-800">
+        <div class="text-xs text-slate-400 leading-relaxed">
+          Move, shoot, and build barriers <strong class="text-white">on beat</strong>. Better timing = higher shot damage & stronger barriers.
+          Opposing bullets collide and destroy each other. Build cover before launching a real-time FNF solo!
+        </div>
+        <button id="startBtn" type="button" disabled
+          class="px-8 py-3.5 rounded-2xl font-black text-base tracking-wider bg-gradient-to-r from-cyan-500 via-fuchsia-500 to-amber-400 text-slate-950 hover:brightness-110 disabled:opacity-40 shadow-xl shadow-fuchsia-500/20">
+          DROP THE BEAT
+        </button>
+      </div>
+
+      <!-- Online Multiplayer Room Panel -->
+      <div id="onlinePanel" class="hidden pt-3 border-t border-slate-800 space-y-3">
+        <div class="flex flex-wrap items-center gap-3">
+          <button id="createRoomBtn" type="button"
+            class="px-5 py-2.5 rounded-xl font-black text-sm bg-cyan-500 text-slate-950 hover:brightness-110">
+            CREATE ROOM
+          </button>
+          <input id="joinCodeInput" type="text" maxlength="4" placeholder="CODE (OR BLANK = QUICK MATCH)"
+            class="px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 font-mono text-sm uppercase tracking-widest w-64 focus:outline-none focus:border-fuchsia-400" />
+          <button id="joinRoomBtn" type="button"
+            class="px-5 py-2.5 rounded-xl font-black text-sm bg-fuchsia-500 text-white hover:brightness-110">
+            JOIN / QUICK MATCH
+          </button>
+        </div>
+        <div id="onlineStatus" class="text-xs font-mono text-slate-300">
+          Connects directly to the Blood WebSocket server on this host (/ws). Open two browser tabs to test online play locally!
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

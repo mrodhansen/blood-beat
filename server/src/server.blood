@@ -1,0 +1,288 @@
+namespace beatblood_server
+
+@derive(Copy, Eq)
+priv enum ConnKind {
+    Http,
+    WebSocket,
+}
+
+linear struct ClientConn {
+    id: u64,
+    fd: std.os.Fd,
+    kind: ConnKind,
+    rx: std.bytes.Bytes,
+    tx: std.bytes.Bytes,
+    tx_off: u64,
+    close_after_tx: bool,
+    closed: bool,
+}
+
+priv fn queue_tx(mut c: ClientConn, data: [u8]) {
+    c.tx.push_bytes(data)
+}
+
+priv fn flush_tx(mut c: ClientConn) needs { std.sys.Net } {
+    if c.closed { return }
+    while c.tx_off < c.tx.len() {
+        let sent_opt = try {
+            let n = std.sys.Net.send_from(c.fd, c.tx, c.tx_off)?
+            Option.Some(n)
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => { return }
+            std.sys.IoError { .. } => {
+                c.closed = true
+                return
+            }
+        }
+        let .Some(n) = sent_opt else { return }
+        if n == 0u64 {
+            return
+        }
+        c.tx_off = c.tx_off + n
+    }
+    if c.tx_off > 0u64 && c.tx_off >= c.tx.len() {
+        c.tx.clear()
+        c.tx_off = 0u64
+        if c.close_after_tx {
+            c.closed = true
+        }
+    }
+}
+
+priv fn compact_bytes(mut b: std.bytes.Bytes, consumed: u64) {
+    if consumed == 0u64 { return }
+    let total = b.len()
+    if consumed >= total {
+        b.clear()
+        return
+    }
+    let rest = b.view_of()[consumed..total].to_vec()
+    b.clear()
+    b.push_bytes(rest.view_of())
+}
+
+priv fn process_conn(
+    mut c: ClientConn,
+    web_dir: str,
+    mut rooms: RoomManager,
+    mut out: Vec<OutMsg>,
+) needs { std.sys.Net, std.sys.Fs } {
+    if c.closed { return }
+
+    flush_tx(mut c)
+    if c.closed || c.close_after_tx { return }
+
+    // Non-blocking drain from socket
+    let read_res: i64 = try {
+        let n = std.sys.Net.recv_upto(c.fd, mut c.rx, 16384u64)?
+        if n == 0u64 { 0i64 } else { 1i64 }
+    } catch {
+        std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => 2i64,
+        std.sys.IoError { .. } => 0i64,
+    }
+    if read_res == 0i64 {
+        c.closed = true
+        return
+    }
+
+    if c.kind == ConnKind.Http {
+        let head_opt = parse_http_head(c.rx.view_of())
+        let .Some(head) = move head_opt else {
+            if c.rx.len() > 16384u64 { c.closed = true }
+            return
+        }
+        compact_bytes(mut c.rx, head.header_end)
+        if head.is_ws_upgrade && head.path == "/ws" {
+            let resp = ws_handshake_response(head.ws_key)
+            queue_tx(mut c, resp.view_of())
+            flush_tx(mut c)
+            c.kind = ConnKind.WebSocket
+            return
+        }
+        let resp = serve_static_file(web_dir, head.path)
+        queue_tx(mut c, resp.view_of())
+        c.close_after_tx = true
+        flush_tx(mut c)
+        return
+    }
+
+    // WebSocket frame processing loop
+    loop () {
+        let decoded = ws_try_decode(c.rx.view_of())
+        match move decoded {
+            WsDecodeResult.NeedMore => { break }
+            WsDecodeResult.Invalid => {
+                c.closed = true
+                break
+            }
+            WsDecodeResult.Frame { opcode, payload, consumed } => {
+                compact_bytes(mut c.rx, consumed)
+                if opcode == 8u8 {
+                    let close_f = ws_encode_close()
+                    queue_tx(mut c, close_f.view_of())
+                    c.close_after_tx = true
+                    flush_tx(mut c)
+                    break
+                } else if opcode == 9u8 {
+                    let pong = ws_encode_pong(payload.view_of())
+                    queue_tx(mut c, pong.view_of())
+                    flush_tx(mut c)
+                    if c.closed { break }
+                } else if opcode == 1u8 {
+                    let msg_opt = try { Option.Some(std.text.from_utf8(payload)?) } catch {
+                        std.Malformed { .. } => Option<str>.None,
+                    }
+                    if msg_opt is .Some(txt) {
+                        rooms.handle_message(c.id, txt, mut out)
+                    }
+                }
+                continue()
+            }
+        }
+    }
+}
+
+priv fn parse_port_or_default(default_port: u16) -> u16 needs { std.sys.Env } {
+    if std.sys.Env.var("PORT") is .Some(s) {
+        let p = try { std.num.parse_u64(s)? } catch {
+            std.Malformed { .. } => default_port.to_u64(),
+            std.Overflow => default_port.to_u64(),
+        }
+        if p > 0u64 && p < 65536u64 { return p.to_u16() }
+    }
+    default_port
+}
+
+priv fn resolve_web_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("WEB_DIR") is .Some(s) {
+        if !s.is_empty() { return s }
+    }
+    let has_local = try { std.sys.Fs.exists("web/index.html")? } catch { std.sys.IoError { .. } => false }
+    if has_local { return "web" }
+    "/Users/mrodhansen/projects/beatblood/web"
+}
+
+pub fn run_server() -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let port = parse_port_or_default(8787u16)
+    let web_dir = resolve_web_dir()
+    let addr = std.sys.SocketAddr.unspecified(port)
+    let listener_opt = try {
+        let fd = std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, backlog: 128 })?
+        errdefer { std.sys.Net.close_quiet(move fd) }
+        std.sys.Net.set_nonblocking(fd, true)?
+        Option.Some(move fd)
+    } catch {
+        std.sys.IoError { .. } => Option<std.os.Fd>.None,
+    }
+    let .Some(listener) = move listener_opt else {
+        std.sys.Stdio.eprintln("beatblood_server: failed to bind port ${port}")
+        return 1u8
+    }
+    defer { std.sys.Net.close_quiet(move listener) }
+
+    std.sys.Stdio.eprintln("BEATBLOOD Blood multiplayer server listening on http://localhost:${port} (web=${web_dir})")
+
+    let conns = Vec.new_linear<ClientConn>()
+    let next_conn_id: u64 = 1u64
+    let rooms = RoomManager.new(std.sys.Clock.now())
+    let last_tick_ns = std.sys.Clock.now()
+
+    let running = true
+    loop () {
+        if !running { break }
+        // 1. Accept any waiting connections
+        loop () {
+            let acc_opt = try {
+                let fd = std.sys.Net.accept_nonblocking(listener)?
+                errdefer { std.sys.Net.close_quiet(move fd) }
+                std.sys.Net.set_nonblocking(fd, true)?
+                Option.Some(move fd)
+            } catch {
+                std.sys.IoError { .. } => Option<std.os.Fd>.None,
+            }
+            let .Some(cfd) = move acc_opt else { break }
+            let cid = next_conn_id
+            next_conn_id = next_conn_id + 1u64
+            Vec.push_linear(mut conns, move ClientConn {
+                id: cid,
+                fd: move cfd,
+                kind: ConnKind.Http,
+                rx: std.bytes.Bytes.new(),
+                tx: std.bytes.Bytes.new(),
+                tx_off: 0u64,
+                close_after_tx: false,
+                closed: false,
+            })
+            continue()
+        }
+
+        // 2. Process incoming HTTP / WebSocket data on all connections
+        let out_msgs = Vec.new<OutMsg>()
+        let active = Vec.new_linear<ClientConn>()
+        Vec.drain_with(move conns) { move conn =>
+            process_conn(mut conn, web_dir, mut rooms, mut out_msgs)
+            if conn.closed {
+                let dead_id = conn.id
+                let dead_was_ws = conn.kind == ConnKind.WebSocket
+                let ClientConn { fd, .. } = move conn
+                std.sys.Net.close_quiet(move fd)
+                if dead_was_ws {
+                    rooms.handle_disconnect(dead_id, mut out_msgs)
+                }
+            } else {
+                Vec.push_linear(mut active, move conn)
+            }
+        }
+        conns = move active
+
+        // 3. Tick authoritative Blood game simulation at ~60 Hz (every 16.67 ms)
+        let now_ns = std.sys.Clock.now()
+        let elapsed_ns = if now_ns > last_tick_ns { now_ns - last_tick_ns } else { 0u64 }
+        if elapsed_ns >= 16_000_000u64 {
+            let dt_ms = elapsed_ns.to_f64() / 1_000_000.0
+            last_tick_ns = now_ns
+            rooms.tick_all(dt_ms, mut out_msgs)
+        }
+
+        // 4. Deliver all outbound WebSocket messages
+        if !out_msgs.is_empty() {
+            let next_active = Vec.new_linear<ClientConn>()
+            Vec.drain_with(move conns) { move conn =>
+                if conn.kind == ConnKind.WebSocket && !conn.closed {
+                    for mi in 0u64..out_msgs.len() {
+                        if out_msgs[mi].conn_id == conn.id {
+                            let frame = ws_encode_text(out_msgs[mi].json)
+                            queue_tx(mut conn, frame.view_of())
+                        }
+                    }
+                    flush_tx(mut conn)
+                }
+                if conn.closed {
+                    let dead_id = conn.id
+                    let ClientConn { fd, .. } = move conn
+                    std.sys.Net.close_quiet(move fd)
+                    let drop_msgs = Vec.new<OutMsg>()
+                    rooms.handle_disconnect(dead_id, mut drop_msgs)
+                } else {
+                    Vec.push_linear(mut next_active, move conn)
+                }
+            }
+            conns = move next_active
+        }
+
+        // 5. Yield ~4ms so loop stays responsive with near-zero CPU usage
+        std.sys.Clock.sleep(std.time.Duration { ns: 4_000_000 })
+        continue()
+    }
+    Vec.drain_with(move conns) { move conn =>
+        let ClientConn { fd, .. } = move conn
+        std.sys.Net.close_quiet(move fd)
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run_server()
+    }
+}

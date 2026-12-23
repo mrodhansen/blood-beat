@@ -1,0 +1,7 @@
+Package {
+    name: "beatblood_server"
+    entry: "beatblood_server.main"
+    deps: [
+        Dep { name: "beatblood_core", source: .Path { path: "../core" } }
+    ]
+}

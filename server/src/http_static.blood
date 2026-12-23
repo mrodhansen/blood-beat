@@ -1,0 +1,149 @@
+namespace beatblood_server
+
+pub struct HttpHead {
+    pub method: str,
+    pub path: str,
+    pub is_ws_upgrade: bool,
+    pub ws_key: str,
+    pub header_end: u64,
+}
+
+pub fn find_header_end(buf: [u8]) -> Option<u64> {
+    if buf.len < 4u64 { return Option.None }
+    let limit = buf.len - 3u64
+    for i in 0u64..limit {
+        if buf[i] == 13u8 && buf[i + 1u64] == 10u8 && buf[i + 2u64] == 13u8 && buf[i + 3u64] == 10u8 {
+            return Option.Some(i + 4u64)
+        }
+    }
+    Option.None
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let c = s.byte(i)
+        if c >= 65u8 && c <= 90u8 {
+            out.push_byte(c + 32u8)
+        } else {
+            out.push_byte(c)
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn parse_http_head(buf: [u8]) -> Option<HttpHead> {
+    let .Some(end_idx) = find_header_end(buf) else { return Option.None }
+    let raw = try { std.text.from_utf8_slice(buf[0u64..end_idx])? } catch { std.Malformed { .. } => return Option.None }
+    let lines = raw.split("\r\n")
+    if lines.is_empty() { return Option.None }
+
+    let req_parts = lines[0u64].split(" ")
+    if req_parts.len() < 2u64 { return Option.None }
+    let method = req_parts[0u64].clone()
+    let raw_target = req_parts[1u64].clone()
+    // Strip query string if present
+    let path = try {
+        let q = raw_target.find("?")?
+        raw_target[0u64..q].clone()
+    } catch {
+        std.NotFound => raw_target.clone(),
+    }
+
+    let is_ws = false
+    let ws_key = ""
+    for i in 1u64..lines.len() {
+        let line = lines[i]
+        let colon_opt = try { Option.Some(line.find(":")?) } catch { std.NotFound => Option<u64>.None }
+        if colon_opt is .Some(ci) {
+            let k = ascii_lower(line[0u64..ci].trim())
+            let v = line[(ci + 1u64)..line.len()].trim()
+            if k == "upgrade" && ascii_lower(v) == "websocket" {
+                is_ws = true
+            } else if k == "sec-websocket-key" {
+                ws_key = v
+            }
+        }
+    }
+
+    Option.Some(HttpHead {
+        method: method,
+        path: path,
+        is_ws_upgrade: is_ws && !ws_key.is_empty(),
+        ws_key: ws_key,
+        header_end: end_idx,
+    })
+}
+
+pub fn sanitize_web_path(req_path: str) -> Option<str> {
+    let clean = if req_path == "/" || req_path.is_empty() {
+        "index.html"
+    } else if req_path.starts_with("/") {
+        req_path[1u64..req_path.len()].clone()
+    } else {
+        req_path.clone()
+    }
+
+    if clean.contains("..") || clean.contains("\\") || clean.starts_with("/") {
+        return Option.None
+    }
+    for i in 0u64..clean.len() {
+        let c = clean.byte(i)
+        if c == 0u8 || c < 32u8 {
+            return Option.None
+        }
+    }
+    Option.Some(clean)
+}
+
+pub fn content_type_for(path: str) -> str {
+    if path.ends_with(".html") { "text/html; charset=utf-8" }
+    else if path.ends_with(".js") || path.ends_with(".mjs") { "application/javascript; charset=utf-8" }
+    else if path.ends_with(".wasm") { "application/wasm" }
+    else if path.ends_with(".json") { "application/json; charset=utf-8" }
+    else if path.ends_with(".png") { "image/png" }
+    else if path.ends_with(".jpg") || path.ends_with(".jpeg") { "image/jpeg" }
+    else if path.ends_with(".svg") { "image/svg+xml" }
+    else if path.ends_with(".wav") { "audio/wav" }
+    else { "application/octet-stream" }
+}
+
+pub fn build_http_response(status: str, ctype: str, body: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(body.len + 256u64)
+    out.push_str("HTTP/1.1 ")
+    out.push_str(status)
+    out.push_str("\r\nContent-Type: ")
+    out.push_str(ctype)
+    out.push_str("\r\nContent-Length: ")
+    out.push_u64(body.len)
+    out.push_str("\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n")
+    out.push_bytes(body)
+    out
+}
+
+pub fn serve_static_file(web_dir: str, req_path: str) -> std.bytes.Bytes needs { std.sys.Fs } {
+    if req_path == "/health" {
+        let ok = std.bytes.Bytes.new()
+        ok.push_str("{\"ok\":true,\"game\":\"beatblood\"}")
+        return build_http_response("200 OK", "application/json", ok.view_of())
+    }
+
+    let .Some(rel) = sanitize_web_path(req_path) else {
+        let msg = std.bytes.Bytes.new()
+        msg.push_str("Forbidden")
+        return build_http_response("403 Forbidden", "text/plain", msg.view_of())
+    }
+
+    let full = std.path.join(web_dir, rel)
+    let data_opt = try { Option.Some(std.sys.Fs.read(full)?) } catch {
+        std.sys.IoError { .. } => Option<Vec<u8>>.None,
+    }
+    match data_opt {
+        Option.Some(data) => build_http_response("200 OK", content_type_for(rel), data.view_of()),
+        Option.None => {
+            let msg = std.bytes.Bytes.new()
+            msg.push_str("Not Found")
+            build_http_response("404 Not Found", "text/plain", msg.view_of())
+        }
+    }
+}

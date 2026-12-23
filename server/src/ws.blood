@@ -1,0 +1,120 @@
+namespace beatblood_server
+
+const WS_GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+pub fn ws_accept_key(client_key: str) -> str {
+    let combined = std.bytes.Bytes.new()
+    combined.push_str(client_key.trim())
+    combined.push_str(WS_GUID)
+    let digest = std.crypto.sha1(combined.view_of())
+    let raw = std.bytes.Bytes.with_capacity(20u64)
+    for i in 0u64..20u64 {
+        raw.push_byte(digest[i])
+    }
+    std.enc.base64_str(raw.view_of(), std.enc.Base64.Standard)
+}
+
+pub fn ws_handshake_response(client_key: str) -> std.bytes.Bytes {
+    let accept = ws_accept_key(client_key)
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 101 Switching Protocols\r\n")
+    out.push_str("Upgrade: websocket\r\n")
+    out.push_str("Connection: Upgrade\r\n")
+    out.push_str("Sec-WebSocket-Accept: ")
+    out.push_str(accept)
+    out.push_str("\r\n\r\n")
+    out
+}
+
+pub fn ws_encode_frame(opcode: u8, payload: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(payload.len + 10u64)
+    out.push_byte(0x80u8 | (opcode & 0x0fu8))
+    let plen = payload.len
+    if plen < 126u64 {
+        out.push_byte(plen.to_u8())
+    } else if plen < 65536u64 {
+        out.push_byte(126u8)
+        out.push_u16_be(plen.to_u16())
+    } else {
+        out.push_byte(127u8)
+        out.push_u64_be(plen)
+    }
+    out.push_bytes(payload)
+    out
+}
+
+pub fn ws_encode_text(text: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(text)
+    ws_encode_frame(1u8, b.view_of())
+}
+
+pub fn ws_encode_pong(payload: [u8]) -> std.bytes.Bytes {
+    ws_encode_frame(10u8, payload)
+}
+
+pub fn ws_encode_close() -> std.bytes.Bytes {
+    ws_encode_frame(8u8, std.bytes.Bytes.new().view_of())
+}
+
+pub enum WsDecodeResult {
+    NeedMore,
+    Frame { opcode: u8, payload: Vec<u8>, consumed: u64 },
+    Invalid,
+}
+
+pub fn ws_try_decode(buf: [u8]) -> WsDecodeResult {
+    if buf.len < 2u64 {
+        return WsDecodeResult.NeedMore
+    }
+    let b0 = buf[0u64]
+    let b1 = buf[1u64]
+    let opcode = b0 & 0x0fu8
+    let masked = (b1 & 0x80u8) != 0u8
+    let len_code = (b1 & 0x7fu8).to_u64()
+    let pos: u64 = 2u64
+    let payload_len: u64 = 0u64
+
+    if len_code < 126u64 {
+        payload_len = len_code
+    } else if len_code == 126u64 {
+        if buf.len < 4u64 { return WsDecodeResult.NeedMore }
+        payload_len = (buf[2u64].to_u64() << 8u64) | buf[3u64].to_u64()
+        pos = 4u64
+    } else {
+        if buf.len < 10u64 { return WsDecodeResult.NeedMore }
+        let n: u64 = 0u64
+        for i in 0u64..8u64 {
+            n = (n << 8u64) | buf[2u64 + i].to_u64()
+        }
+        if n > 1_048_576u64 { return WsDecodeResult.Invalid }
+        payload_len = n
+        pos = 10u64
+    }
+
+    let mask_len: u64 = if masked { 4u64 } else { 0u64 }
+    let total = pos + mask_len + payload_len
+    if buf.len < total {
+        return WsDecodeResult.NeedMore
+    }
+
+    let payload = Vec.with_capacity<u8>(payload_len)
+    if masked {
+        let m0 = buf[pos]
+        let m1 = buf[pos + 1u64]
+        let m2 = buf[pos + 2u64]
+        let m3 = buf[pos + 3u64]
+        let data_start = pos + 4u64
+        for i in 0u64..payload_len {
+            let k = i % 4u64
+            let mask_b = if k == 0u64 { m0 } else if k == 1u64 { m1 } else if k == 2u64 { m2 } else { m3 }
+            payload.push(buf[data_start + i] ^ mask_b)
+        }
+    } else {
+        for i in 0u64..payload_len {
+            payload.push(buf[pos + i])
+        }
+    }
+
+    WsDecodeResult.Frame { opcode: opcode, payload: move payload, consumed: total }
+}

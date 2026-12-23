@@ -1,0 +1,205 @@
+namespace beatblood_core
+
+priv fn start_playing(p1: CharacterId, p2: CharacterId) -> MatchState {
+    let s = MatchState.new(GameMode.LocalTwoPlayer, p1, p2, 0u8, 1u8, 42u64)
+    // Advance past countdown cleanly right onto beat 5 (5 * 60000/116 = 2586.2068ms)
+    s.phase = MatchPhase.Playing
+    s.phase_timer_ms = 0.0
+    s.song_time_ms = beat_period_ms(s.bpm) * 5.0
+    s
+}
+
+test "on-beat movement respects 5x5 bounds and blocks off-beat" {
+    let s = start_playing(CharacterId.Vex, CharacterId.Bastion)
+    let period = beat_period_ms(s.bpm)
+
+    // Off-beat (halfway between beats) must NOT move
+    s.song_time_ms = period * 5.5
+    s.apply_action(0u8, ActionKind.MoveRight)
+    assert s.players[0].x == 2
+    assert s.players[0].last_grade == TimingGrade.Miss
+
+    // On-beat move right succeeds
+    s.song_time_ms = period * 6.0
+    s.apply_action(0u8, ActionKind.MoveRight)
+    assert s.players[0].x == 3
+    assert s.players[0].last_grade == TimingGrade.Perfect
+
+    // Move P1 up to seam row (z=4) and verify cannot cross into P2 grid (z=5)
+    s.players[0].z = 4
+    s.song_time_ms = period * 7.0
+    s.apply_action(0u8, ActionKind.MoveUp)
+    assert s.players[0].z == 4
+
+    // Move P2 down to seam row (z=5) and verify cannot cross into P1 grid (z=4)
+    s.players[1].z = 5
+    s.song_time_ms = period * 8.0
+    s.apply_action(1u8, ActionKind.MoveDown)
+    assert s.players[1].z == 5
+}
+
+test "shot damage and barrier health scale with beat accuracy" {
+    let s = start_playing(CharacterId.Vex, CharacterId.Bastion)
+    let period = beat_period_ms(s.bpm)
+
+    // Perfect shot (+10ms) -> 30 dmg
+    s.song_time_ms = period * 6.0 + 10.0
+    s.apply_action(0u8, ActionKind.Shoot)
+    assert s.bullets.len() == 1u64
+    assert s.bullets[0].damage == 30
+
+    // Great shot (+95ms) -> 20 dmg
+    s.song_time_ms = period * 7.0 + 95.0
+    s.apply_action(0u8, ActionKind.Shoot)
+    assert s.bullets.len() == 2u64
+    assert s.bullets[1].damage == 20
+
+    // Good shot (+155ms) -> 12 dmg
+    s.song_time_ms = period * 8.0 + 155.0
+    s.apply_action(0u8, ActionKind.Shoot)
+    assert s.bullets.len() == 3u64
+    assert s.bullets[2].damage == 12
+
+    // Perfect barrier -> 60 HP
+    s.song_time_ms = period * 9.0
+    s.apply_action(0u8, ActionKind.BuildBarrier)
+    assert s.barriers.len() == 1u64
+    assert s.barriers[0].hp == 60
+
+    // Good barrier on P2 -> 22 HP
+    s.song_time_ms = period * 9.0 + 150.0
+    s.apply_action(1u8, ActionKind.BuildBarrier)
+    assert s.barriers.len() == 2u64
+    assert s.barriers[1].hp == 22
+}
+
+test "opposing bullets in same lane collide and destroy each other" {
+    let s = start_playing(CharacterId.Vex, CharacterId.Bastion)
+    let period = beat_period_ms(s.bpm)
+
+    // Both players in lane x=2 shoot on beat
+    s.song_time_ms = period * 6.0
+    s.apply_action(0u8, ActionKind.Shoot)
+    s.apply_action(1u8, ActionKind.Shoot)
+    assert s.bullets.len() == 2u64
+
+    // Tick until they meet near center seam
+    let clashed = false
+    for _step in 0..80 {
+        s.tick(25.0)
+        for i in 0u64..s.events.len() {
+            if s.events[i].kind == EV_BULLET_CLASH {
+                clashed = true
+            }
+        }
+        if clashed { break }
+    }
+    assert clashed
+    assert s.bullets.len() == 0u64
+    assert s.players[0].hp == MAX_HP
+    assert s.players[1].hp == MAX_HP
+}
+
+test "barrier blocks enemy bullets and breaks when hp reaches zero" {
+    let s = start_playing(CharacterId.Vex, CharacterId.Bastion)
+    let period = beat_period_ms(s.bpm)
+
+    // P2 builds a Good barrier (22 HP) at (2, 7)
+    s.song_time_ms = period * 6.0 + 150.0
+    s.apply_action(1u8, ActionKind.BuildBarrier)
+    assert s.barriers.len() == 1u64
+    assert s.barriers[0].hp == 22
+
+    // P1 fires a Perfect shot (30 dmg) which should shatter the 22 HP barrier and NOT hurt P2
+    s.song_time_ms = period * 7.0
+    s.apply_action(0u8, ActionKind.Shoot)
+    for _step in 0..100 {
+        s.tick(25.0)
+    }
+    assert s.barriers.len() == 0u64
+    assert s.players[1].hp == MAX_HP
+}
+
+test "real-time FNF ability sequence activates on >=70% hits and fizzles on miss" {
+    let s = start_playing(CharacterId.Vex, CharacterId.Bastion)
+    let period = beat_period_ms(s.bpm)
+    s.players[0].hype = 100
+    s.players[0].selected_ability = 0u8 // Triple Volley (4 notes)
+
+    // Trigger FNF lane on beat
+    s.song_time_ms = period * 6.0
+    s.apply_action(0u8, ActionKind.ActivateAbility)
+    assert s.players[0].fnf.active
+    assert s.players[0].fnf.notes.len() == 4u64
+    assert s.players[0].hype == 70
+
+    // Hit all 4 notes right on their target times -> Encore Triple Volley!
+    let note_count = s.players[0].fnf.notes.len()
+    for i in 0u64..note_count {
+        let target = s.players[0].fnf.notes[i].target_ms
+        let lane = s.players[0].fnf.notes[i].lane
+        s.song_time_ms = target
+        s.apply_action(0u8, ActionKind.FnfLane(lane))
+    }
+    assert !s.players[0].fnf.active
+    // Encore Triple Volley fires 5 bullets from center lane x=2!
+    assert s.bullets.len() == 5u64
+}
+
+test "bastion fortress reflect bounces bullet back and heals" {
+    let s = start_playing(CharacterId.Vex, CharacterId.Bastion)
+    let period = beat_period_ms(s.bpm)
+    s.players[1].hp = 60
+    s.execute_ability(1u8, 2u8, false)
+    assert s.players[1].hp == 85
+    assert s.players[1].reflect_beats == 4
+
+    // Remove bastion's front barrier so bullet directly tests reflect
+    s.barriers.clear()
+    s.song_time_ms = period * 6.0
+    s.apply_action(0u8, ActionKind.Shoot)
+
+    let reflected = false
+    for _step in 0..120 {
+        s.tick(20.0)
+        for i in 0u64..s.events.len() {
+            if s.events[i].kind == EV_REFLECT {
+                reflected = true
+            }
+        }
+        if reflected { break }
+    }
+    assert reflected
+    assert s.bullets.len() == 1u64
+    assert s.bullets[0].owner == 1u8
+    assert s.bullets[0].kind == BulletKind.Reflected
+}
+
+test "lyra symphony nova spawns hazards that damage and lifesteal" {
+    let s = start_playing(CharacterId.Lyra, CharacterId.Vex)
+    s.players[0].hp = 50
+    s.execute_ability(0u8, 2u8, false)
+    assert s.hazards.len() > 0u64
+
+    // Advance past detonation time while Vex stays put
+    for _step in 0..120 {
+        s.tick(25.0)
+    }
+    assert s.hazards.len() == 0u64
+    assert s.players[1].hp < MAX_HP
+    assert s.players[0].hp > 50
+}
+
+test "killing opponent awards point and serializes valid json" {
+    let s = start_playing(CharacterId.Vex, CharacterId.Bastion)
+    s.players[1].hp = 20
+    s.damage_player(1u8, 30, 0u8)
+    assert s.players[0].score == 1
+    assert s.phase == MatchPhase.RoundOver
+
+    let buf = std.bytes.Bytes.new()
+    s.write_json(mut buf)
+    let txt = buf.to_str()?
+    assert txt.contains("\"phase\":\"round_over\"")
+    assert txt.contains("\"score\":1")
+}

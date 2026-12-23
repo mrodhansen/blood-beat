@@ -1,0 +1,9 @@
+Package {
+    name: "beatblood_wasm"
+    deps: [
+        Dep { name: "beatblood_core", source: .Path { path: "../core" } }
+    ]
+    ffi: Ffi {
+        symbols: ["bb_*"]
+    }
+}

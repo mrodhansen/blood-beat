@@ -1,0 +1,253 @@
+namespace beatblood_server
+
+pub struct Room {
+    pub code: str,
+    pub p1_conn_id: u64, // 0 if empty
+    pub p2_conn_id: u64, // 0 if empty
+    pub p1_char: u8,
+    pub p2_char: u8,
+    pub track_id: u8,
+    pub started: bool,
+    pub state: beatblood_core.MatchState,
+}
+
+pub struct OutMsg {
+    pub conn_id: u64,
+    pub json: str,
+}
+
+pub struct RoomManager {
+    pub rooms: Vec<Room>,
+    pub rng: u64,
+}
+
+pub fn RoomManager.new(seed: u64) -> RoomManager {
+    RoomManager {
+        rooms: [],
+        rng: if seed == 0u64 { 0xCAFE_BABE_1234u64 } else { seed },
+    }
+}
+
+@overflow(wrap)
+priv fn RoomManager.next_code(mut m: RoomManager) -> str {
+    let alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    let out = std.bytes.Bytes.with_capacity(4u64)
+    for _i in 0..4 {
+        m.rng = m.rng * 6364136223846793005u64 + 1442695040888963407u64
+        let idx = (m.rng >> 24u64) % alphabet.len()
+        out.push_byte(alphabet.byte(idx))
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "BEAT" }
+}
+
+priv fn parse_json_str_field(raw: str, field: str) -> str {
+    let key = "\"${field}\":\""
+    let start_opt = try { Option.Some(raw.find(key)?) } catch { std.NotFound => Option<u64>.None }
+    let .Some(idx) = start_opt else { return "" }
+    let after = idx + key.len()
+    let end_opt = try { Option.Some(raw.find_from("\"", after)?) } catch { std.NotFound => Option<u64>.None }
+    let .Some(end) = end_opt else { return "" }
+    raw[after..end]
+}
+
+priv fn parse_json_u64_field(raw: str, field: str, fallback: u64) -> u64 {
+    let key = "\"${field}\":"
+    let start_opt = try { Option.Some(raw.find(key)?) } catch { std.NotFound => Option<u64>.None }
+    let .Some(idx) = start_opt else { return fallback }
+    let pos = idx + key.len()
+    let n: u64 = 0u64
+    let seen = false
+    while pos < raw.len() {
+        let c = raw.byte(pos)
+        if c >= 48u8 && c <= 57u8 {
+            n = n * 10u64 + (c - 48u8).to_u64()
+            seen = true
+            pos = pos + 1u64
+        } else if !seen && (c == 32u8 || c == 9u8) {
+            pos = pos + 1u64
+        } else {
+            break
+        }
+    }
+    if seen { n } else { fallback }
+}
+
+priv fn format_room_state_msg(code: str, slot: u8, st: beatblood_core.MatchState) -> str {
+    let b = std.bytes.Bytes.with_capacity(2048u64)
+    b.push_str("{\"type\":\"state\",\"code\":\"")
+    b.push_str(code)
+    b.push_str("\",\"you\":")
+    b.push_u64(slot.to_u64())
+    b.push_str(",\"state\":")
+    st.write_json(mut b)
+    b.push_str("}")
+    try { b.to_str()? } catch { std.Malformed { .. } => "{}" }
+}
+
+pub fn RoomManager.handle_disconnect(mut m: RoomManager, conn_id: u64, mut out: Vec<OutMsg>) {
+    let keep = Vec.new<Room>()
+    let old = std.mem.replace(mut m.rooms, Vec.new<Room>())
+    for r in move old {
+        if r.p1_conn_id == conn_id || r.p2_conn_id == conn_id {
+            let other = if r.p1_conn_id == conn_id { r.p2_conn_id } else { r.p1_conn_id }
+            if other != 0u64 {
+                out.push(OutMsg {
+                    conn_id: other,
+                    json: "{\"type\":\"peer_left\",\"code\":\"${r.code}\"}",
+                })
+            }
+        } else {
+            keep.push(move r)
+        }
+    }
+    m.rooms = move keep
+}
+
+pub fn RoomManager.handle_message(mut m: RoomManager, conn_id: u64, raw: str, mut out: Vec<OutMsg>) {
+    let kind = parse_json_str_field(raw, "type")
+    if kind == "create" {
+        m.handle_disconnect(conn_id, mut out)
+        let ch = parse_json_u64_field(raw, "char", 0u64).to_u8()
+        let track = parse_json_u64_field(raw, "track", 0u64).to_u8()
+        let code = m.next_code()
+        let seed = m.rng
+        let st = beatblood_core.MatchState.new(
+            beatblood_core.GameMode.Online,
+            beatblood_core.CharacterId.from_u8(ch),
+            beatblood_core.CharacterId.Bastion,
+            track,
+            1u8,
+            seed,
+        )
+        m.rooms.push(Room {
+            code: code.clone(),
+            p1_conn_id: conn_id,
+            p2_conn_id: 0u64,
+            p1_char: ch,
+            p2_char: 1u8,
+            track_id: track,
+            started: false,
+            state: move st,
+        })
+        out.push(OutMsg {
+            conn_id: conn_id,
+            json: "{\"type\":\"created\",\"code\":\"${code}\",\"you\":0}",
+        })
+        return
+    }
+
+    if kind == "join" {
+        m.handle_disconnect(conn_id, mut out)
+        let want_code = parse_json_str_field(raw, "code")
+        let ch = parse_json_u64_field(raw, "char", 1u64).to_u8()
+        let found: i64 = -1
+        for i in 0u64..m.rooms.len() {
+            if !m.rooms[i].started && m.rooms[i].p2_conn_id == 0u64 {
+                if want_code.is_empty() || m.rooms[i].code == want_code {
+                    found = i.to_i64()
+                    break
+                }
+            }
+        }
+        if found < 0 {
+            out.push(OutMsg {
+                conn_id: conn_id,
+                json: "{\"type\":\"error\",\"message\":\"Room not found or already full\"}",
+            })
+            return
+        }
+        let ri = found.to_u64()
+        m.rooms[ri].p2_conn_id = conn_id
+        m.rooms[ri].p2_char = ch
+        m.rooms[ri].started = true
+        let seed = m.rng + 77u64
+        m.rooms[ri].state = beatblood_core.MatchState.new(
+            beatblood_core.GameMode.Online,
+            beatblood_core.CharacterId.from_u8(m.rooms[ri].p1_char),
+            beatblood_core.CharacterId.from_u8(m.rooms[ri].p2_char),
+            m.rooms[ri].track_id,
+            1u8,
+            seed,
+        )
+        let code = m.rooms[ri].code.clone()
+        let p1_id = m.rooms[ri].p1_conn_id
+        let p2_id = m.rooms[ri].p2_conn_id
+        out.push(OutMsg {
+            conn_id: p1_id,
+            json: "{\"type\":\"matched\",\"code\":\"${code}\",\"you\":0,\"track\":${m.rooms[ri].track_id}}",
+        })
+        out.push(OutMsg {
+            conn_id: p2_id,
+            json: "{\"type\":\"matched\",\"code\":\"${code}\",\"you\":1,\"track\":${m.rooms[ri].track_id}}",
+        })
+        out.push(OutMsg { conn_id: p1_id, json: format_room_state_msg(code.clone(), 0u8, m.rooms[ri].state) })
+        out.push(OutMsg { conn_id: p2_id, json: format_room_state_msg(code, 1u8, m.rooms[ri].state) })
+        return
+    }
+
+    if kind == "action" {
+        let code_u8 = parse_json_u64_field(raw, "code", 0u64).to_u8()
+        let .Some(act) = beatblood_core.ActionKind.from_wire(code_u8) else { return }
+        for i in 0u64..m.rooms.len() {
+            if !m.rooms[i].started { continue }
+            if m.rooms[i].p1_conn_id == conn_id || m.rooms[i].p2_conn_id == conn_id {
+                let slot: u8 = if m.rooms[i].p1_conn_id == conn_id { 0u8 } else { 1u8 }
+                m.rooms[i].state.apply_action(slot, act)
+                let rcode = m.rooms[i].code.clone()
+                out.push(OutMsg {
+                    conn_id: m.rooms[i].p1_conn_id,
+                    json: format_room_state_msg(rcode.clone(), 0u8, m.rooms[i].state),
+                })
+                out.push(OutMsg {
+                    conn_id: m.rooms[i].p2_conn_id,
+                    json: format_room_state_msg(rcode, 1u8, m.rooms[i].state),
+                })
+                return
+            }
+        }
+        return
+    }
+
+    if kind == "rematch" {
+        for i in 0u64..m.rooms.len() {
+            if !m.rooms[i].started { continue }
+            if m.rooms[i].p1_conn_id == conn_id || m.rooms[i].p2_conn_id == conn_id {
+                let seed = m.rng + 1337u64
+                m.rooms[i].state = beatblood_core.MatchState.new(
+                    beatblood_core.GameMode.Online,
+                    beatblood_core.CharacterId.from_u8(m.rooms[i].p1_char),
+                    beatblood_core.CharacterId.from_u8(m.rooms[i].p2_char),
+                    m.rooms[i].track_id,
+                    1u8,
+                    seed,
+                )
+                let rcode = m.rooms[i].code.clone()
+                out.push(OutMsg {
+                    conn_id: m.rooms[i].p1_conn_id,
+                    json: format_room_state_msg(rcode.clone(), 0u8, m.rooms[i].state),
+                })
+                out.push(OutMsg {
+                    conn_id: m.rooms[i].p2_conn_id,
+                    json: format_room_state_msg(rcode, 1u8, m.rooms[i].state),
+                })
+                return
+            }
+        }
+    }
+}
+
+pub fn RoomManager.tick_all(mut m: RoomManager, dt_ms: f64, mut out: Vec<OutMsg>) {
+    for i in 0u64..m.rooms.len() {
+        if !m.rooms[i].started { continue }
+        m.rooms[i].state.tick(dt_ms)
+        let rcode = m.rooms[i].code.clone()
+        out.push(OutMsg {
+            conn_id: m.rooms[i].p1_conn_id,
+            json: format_room_state_msg(rcode.clone(), 0u8, m.rooms[i].state),
+        })
+        out.push(OutMsg {
+            conn_id: m.rooms[i].p2_conn_id,
+            json: format_room_state_msg(rcode, 1u8, m.rooms[i].state),
+        })
+    }
+}
