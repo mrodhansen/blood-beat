@@ -1,0 +1,774 @@
+namespace beatblood_ui
+
+// =========================================================================
+// Pure Blood In-Match HUD, FNF Rhythm Note Highways, Beat Track & Match Over
+// =========================================================================
+
+priv fn banner_color(kind: u8) -> ui.Color {
+    if kind == 1u8 { col_cyan() }
+    else if kind == 2u8 { col_yellow() }
+    else if kind == 3u8 { col_mint() }
+    else if kind == 4u8 { col_crimson() }
+    else { col_white() }
+}
+
+priv fn grade_label_and_color(g: u8) -> (str, ui.Color) {
+    if g == 1u8 { ("PERFECT", col_yellow()) }
+    else if g == 2u8 { ("GREAT", col_cyan()) }
+    else if g == 3u8 { ("GOOD", col_mint()) }
+    else if g == 4u8 { ("MISS", col_crimson()) }
+    else { ("", col_white()) }
+}
+
+priv fn draw_life_bar(mut v: ui.View<Msg>, key: str, p: HudPlayer, win_score: i64, right_side: bool, s: f32) {
+    let accent = if right_side { col_crimson() } else { col_cyan() }
+    let dark = if right_side { col_crimson_dark() } else { col_cyan_dark() }
+    let bar_w = 380.0f32 * s
+    let hp_frac = if p.max_hp > 0 { clamp_f32(p.hp.to_f32() / p.max_hp.to_f32(), 0.0f32, 1.0f32) } else { 0.0f32 }
+    let hype_frac = clamp_f32(p.hype.to_f32() / 100.0f32, 0.0f32, 1.0f32)
+
+    let portrait_frame = v.style(ui.Style {
+        bg: .Some(accent),
+        radius: 3.0f32 * s,
+        pad: ui.Insets.all(3.0f32 * s),
+    })
+    let panel_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(8u8, 6u8, 26u8, 0.94)),
+        border: .Some(accent.scale_alpha(0.55f32)),
+        border_w: 1.5f32,
+        radius: 3.0f32 * s,
+        pad: ui.Insets.xy(14.0f32 * s, 8.0f32 * s),
+    })
+    let name_st = v.style(ui.Style {
+        color: .Some(col_white()),
+        font: font_italic(24.0f32 * s, .Left),
+    })
+    let hp_st = v.style(ui.Style {
+        color: .Some(accent),
+        font: font_barlow(24.0f32 * s, .Right),
+    })
+    let hype_panel = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(8u8, 6u8, 26u8, 0.94)),
+        radius: 2.0f32 * s,
+        pad: ui.Insets.xy(10.0f32 * s, 4.0f32 * s),
+    })
+
+    let p_sz = 84.0f32 * s
+    let inner_p = p_sz - 6.0f32 * s
+
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 6.0f32 * s, align: .Start }) { mut v =>
+        if !right_side {
+            v.stack("portrait", ui.Box { w: .Fixed { pt: p_sz }, h: .Fixed { pt: p_sz }, style: portrait_frame }) { mut v =>
+                v.image("face", ui.Size { w: inner_p, h: inner_p }, portrait_image(p.char_id))
+            }
+        }
+        v.col("bars", ui.Box {
+            w: .Fixed { pt: bar_w + 28.0f32 * s },
+            h: .Hug,
+            gap: 4.0f32 * s,
+            align: if right_side { .End } else { .Start },
+        }) { mut v =>
+            // Name + Round Pips + HP + Health Bar
+            v.col("hp_card", ui.Box { w: .Fill, h: .Hug, gap: 6.0f32 * s, style: panel_st }) { mut v =>
+                v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    if !right_side {
+                        v.row("id_grp", ui.Box { w: .Hug, h: .Hug, gap: 12.0f32 * s, align: .Center }) { mut v =>
+                            v.text("nm", char_name(p.char_id), name_st)
+                            draw_round_pips(mut v, p.score, win_score, accent, s)
+                        }
+                        v.text("hp", "${p.hp}", hp_st)
+                    } else {
+                        v.text("hp", "${p.hp}", hp_st)
+                        v.row("id_grp", ui.Box { w: .Hug, h: .Hug, gap: 12.0f32 * s, align: .Center }) { mut v =>
+                            draw_round_pips(mut v, p.score, win_score, accent, s)
+                            v.text("nm", char_name(p.char_id), name_st)
+                        }
+                    }
+                }
+                // Segmented HP Bar drawn cleanly via Blood canvas
+                let bh = 18.0f32 * s
+                v.canvas("hp_meter", ui.Size { w: bar_w, h: bh }) { mut c, _ =>
+                    fill_rect_pts(mut c, 0.0f32, 0.0f32, bar_w, bh, col_track_bg())
+                    let fw = bar_w * hp_frac
+                    if fw > 0.5f32 {
+                        let x0 = if right_side { bar_w - fw } else { 0.0f32 }
+                        let c_l = if right_side { accent } else { dark }
+                        let c_r = if right_side { dark } else { accent }
+                        c.tri(
+                            ui.canvas.Pt.new(x0, 0.0f32),
+                            ui.canvas.Pt.new(x0 + fw, 0.0f32),
+                            ui.canvas.Pt.new(x0 + fw, bh),
+                            c_l, c_r, c_r, 0u32,
+                        )
+                        c.tri(
+                            ui.canvas.Pt.new(x0, 0.0f32),
+                            ui.canvas.Pt.new(x0 + fw, bh),
+                            ui.canvas.Pt.new(x0, bh),
+                            c_l, c_r, c_l, 0u32,
+                        )
+                        // Top specular highlight
+                        fill_rect_pts(mut c, x0, 0.0f32, fw, 2.5f32 * s, ui.Color.srgb(255u8, 255u8, 255u8, 0.35))
+                    }
+                    // 10 segment notch dividers
+                    let seg_col = ui.Color.srgb(8u8, 7u8, 32u8, 0.65)
+                    for k in 1u64..10u64 {
+                        let nx = bar_w * (k.to_f32() * 0.1f32)
+                        fill_rect_pts(mut c, nx - 1.0f32, 0.0f32, 2.0f32, bh, seg_col)
+                    }
+                }
+            }
+
+            // Hype bar with 30% & 60% ability threshold ticks
+            let hype_w = 276.0f32 * s
+            let hype_h = 9.0f32 * s
+            let bolt_sz = 15.0f32 * s
+            v.row("hype_row", ui.Box { w: .Hug, h: .Hug, gap: 8.0f32 * s, align: .Center, style: hype_panel }) { mut v =>
+                if !right_side {
+                    v.canvas("bolt", ui.Size { w: bolt_sz, h: bolt_sz }) { mut c, _ =>
+                        draw_icon_bolt(mut c, bolt_sz, col_yellow())
+                    }
+                }
+                v.canvas("hype_meter", ui.Size { w: hype_w, h: hype_h }) { mut c, _ =>
+                    fill_rect_pts(mut c, 0.0f32, 0.0f32, hype_w, hype_h, col_hype_bg())
+                    let fw = hype_w * hype_frac
+                    if fw > 0.5f32 {
+                        let x0 = if right_side { hype_w - fw } else { 0.0f32 }
+                        let c_l = if right_side { col_yellow_hi() } else { col_orange() }
+                        let c_r = if right_side { col_orange() } else { col_yellow_hi() }
+                        c.tri(ui.canvas.Pt.new(x0, 0.0f32), ui.canvas.Pt.new(x0 + fw, 0.0f32), ui.canvas.Pt.new(x0 + fw, hype_h), c_l, c_r, c_r, 0u32)
+                        c.tri(ui.canvas.Pt.new(x0, 0.0f32), ui.canvas.Pt.new(x0 + fw, hype_h), ui.canvas.Pt.new(x0, hype_h), c_l, c_r, c_l, 0u32)
+                    }
+                    let t1 = if right_side { hype_w * 0.7f32 } else { hype_w * 0.3f32 }
+                    let t2 = if right_side { hype_w * 0.4f32 } else { hype_w * 0.6f32 }
+                    fill_rect_pts(mut c, t1 - 1.5f32, 0.0f32, 3.0f32, hype_h, col_dark_ink())
+                    fill_rect_pts(mut c, t2 - 1.5f32, 0.0f32, 3.0f32, hype_h, col_dark_ink())
+                }
+                if right_side {
+                    v.canvas("bolt", ui.Size { w: bolt_sz, h: bolt_sz }) { mut c, _ =>
+                        draw_icon_bolt(mut c, bolt_sz, col_yellow())
+                    }
+                }
+            }
+        }
+        if right_side {
+            v.stack("portrait", ui.Box { w: .Fixed { pt: p_sz }, h: .Fixed { pt: p_sz }, style: portrait_frame }) { mut v =>
+                v.image("face", ui.Size { w: inner_p, h: inner_p }, portrait_image(p.char_id))
+            }
+        }
+    }
+}
+
+priv fn draw_round_pips(mut v: ui.View<Msg>, score: i64, win_score: i64, accent: ui.Color, s: f32) {
+    let total = if win_score > 0 && win_score <= 5 { win_score.to_u64() } else { 3u64 }
+    let w = total.to_f32() * 18.0f32 * s
+    let h = 14.0f32 * s
+    v.canvas("pips", ui.Size { w: w, h: h }) { mut c, _ =>
+        let r = 5.5f32 * s
+        let cy = h * 0.5f32
+        for i in 0u64..total {
+            let cx = (i.to_f32() * 18.0f32 + 7.0f32) * s
+            let won = i.to_i64() < score
+            let fill = if won { accent } else { ui.Color.srgb(40u8, 40u8, 61u8, 1.0) }
+            let rim = if won { col_white() } else { ui.Color.srgb(108u8, 112u8, 135u8, 1.0) }
+            let top = ui.canvas.Pt.new(cx, cy - r)
+            let right = ui.canvas.Pt.new(cx + r, cy)
+            let bot = ui.canvas.Pt.new(cx, cy + r)
+            let left = ui.canvas.Pt.new(cx - r, cy)
+            fill_quad(mut c, top, right, bot, left, fill)
+            stroke_poly(mut c, [top, right, bot, left], true, 1.3f32 * s, rim)
+        }
+    }
+}
+
+// =========================================================================
+// FNF Rhythm Note Highway — 100% Blood ui.canvas (replaces web/fnf_overlay.js)
+// =========================================================================
+
+priv fn arrow_pt(cx: f32, cy: f32, scale: f32, ang: f32, px: f32, py: f32) -> ui.canvas.Pt {
+    let center = ui.canvas.Pt.new(cx, cy)
+    let p = ui.canvas.Pt.new(cx + px * scale, cy + py * scale)
+    p.rotate(center, ang)
+}
+
+priv fn draw_fnf_arrow(
+    mut c: ui.canvas.Ctx,
+    cx: f32,
+    cy: f32,
+    lane: u8,
+    scale: f32,
+    lit: bool,
+    flash: bool,
+) {
+    // Base arrow pointing right (+X), rotated per lane: 0=Left(pi), 1=Down(+pi/2), 2=Up(-pi/2), 3=Right(0)
+    let ang = if lane == 0u8 { 3.14159265f32 }
+        else if lane == 1u8 { 1.57079632f32 }
+        else if lane == 2u8 { -1.57079632f32 }
+        else { 0.0f32 }
+
+    let color = lane_color(lane)
+    let fill = if flash { col_white() } else if lit { color } else { ui.Color.srgb(23u8, 21u8, 43u8, 0.96) }
+    let rim = if lit { col_white() } else { color }
+
+    // 3 triangles form a crisp chunky arrow (head + tail shaft)
+    let tip = arrow_pt(cx, cy, scale, ang, 19.0f32, 0.0f32)
+    let head_top = arrow_pt(cx, cy, scale, ang, 0.0f32, -18.0f32)
+    let head_bot = arrow_pt(cx, cy, scale, ang, 0.0f32, 18.0f32)
+    let neck_top = arrow_pt(cx, cy, scale, ang, -3.0f32, -9.0f32)
+    let neck_bot = arrow_pt(cx, cy, scale, ang, -3.0f32, 9.0f32)
+    let tail_top = arrow_pt(cx, cy, scale, ang, -18.0f32, -9.0f32)
+    let tail_bot = arrow_pt(cx, cy, scale, ang, -18.0f32, 9.0f32)
+
+    c.tri_solid(tip, head_top, head_bot, fill, 0u32)
+    fill_quad(mut c, neck_top, neck_bot, tail_bot, tail_top, fill)
+
+    // Crisp rim outline
+    let rim_pts = [
+        tip,
+        head_top,
+        arrow_pt(cx, cy, scale, ang, -4.0f32, -18.0f32),
+        neck_top,
+        tail_top,
+        tail_bot,
+        neck_bot,
+        arrow_pt(cx, cy, scale, ang, -4.0f32, 18.0f32),
+        head_bot,
+    ]
+    stroke_poly(mut c, rim_pts, true, 2.2f32 * scale, rim)
+}
+
+priv fn draw_fnf_lane(mut v: ui.View<Msg>, key: str, p: HudPlayer, vis: FnfLaneVisual, song_ms: f64, bpm: f64, s: f32) {
+    let accent = if p.id == 0u8 { col_cyan() } else { col_crimson() }
+    let pw = 256.0f32 * s
+    let ph = 416.0f32 * s
+    let header_h = 34.0f32 * s
+    let body_h = ph - header_h
+    let receptor_y = 50.0f32 * s
+    let lane_w = 58.0f32 * s
+    let speed = if bpm >= 160.0 { 0.218f32 } else { 0.269f32 }
+    let beat_ms = 60000.0 / (if bpm > 1.0 { bpm } else { 120.0 })
+
+    let box_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(10u8, 8u8, 34u8, 0.94)),
+        border: .Some(accent),
+        border_w: 2.0f32,
+        radius: 6.0f32 * s,
+        clip_children: true,
+        shadow_blur: 20.0f32 * s,
+        shadow_alpha: 0.6f32,
+    })
+    let hdr_bg = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(18u8, 16u8, 46u8, 0.96)),
+    })
+    let tag_bg = v.style(ui.Style {
+        bg: .Some(accent),
+        pad: ui.Insets.xy(14.0f32 * s, 0.0f32),
+    })
+    let skill_st = v.style(ui.Style {
+        color: .Some(col_dark_ink()),
+        font: font_italic(18.0f32 * s, .Left),
+    })
+    let count_st = v.style(ui.Style {
+        color: .Some(col_white()),
+        font: font_italic(18.0f32 * s, .Right),
+    })
+
+    let skill_name = char_ability_short(p.char_id, p.fnf_slot)
+    let total_notes = p.fnf_notes.len()
+    let count_str = "${p.fnf_hits} / ${total_notes}"
+
+    v.col(key, ui.Box { w: .Fixed { pt: pw }, h: .Fixed { pt: ph }, style: box_st }) { mut v =>
+        // Header bar: ability name + hit count
+        v.row("hdr", ui.Box { w: .Fill, h: .Fixed { pt: header_h }, align: .Center, justify: .SpaceBetween, style: hdr_bg }) { mut v =>
+            v.row("tag", ui.Box { w: .Fixed { pt: 156.0f32 * s }, h: .Fill, align: .Center, style: tag_bg }) { mut v =>
+                v.text("skill", skill_name, skill_st)
+            }
+            v.row("cnt_pad", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(12.0f32 * s, 0.0f32) }) { mut v =>
+                v.text("cnt", count_str, count_st)
+            }
+        }
+
+        // Highway + popup overlay
+        v.stack("body", ui.Box { w: .Fill, h: .Fixed { pt: body_h } }) { mut v =>
+            v.canvas("highway", ui.Size { w: pw, h: body_h }) { mut c, _ =>
+                // Receptor band
+                fill_rect_pts(mut c, 0.0f32, receptor_y - 24.0f32 * s, pw, 48.0f32 * s, ui.Color.srgb(255u8, 255u8, 255u8, 0.07))
+
+                // Lane dividers + hit flash beams + receptors
+                for lane in 0u64..4u64 {
+                    let mid_x = (41.0f32 + lane.to_f32() * 58.0f32) * s
+                    let f = vis.flashes[lane]
+                    if lane > 0u64 {
+                        fill_rect_pts(mut c, mid_x - lane_w * 0.5f32, 8.0f32 * s, 1.0f32, 310.0f32 * s, ui.Color.srgb(250u8, 251u8, 255u8, 0.11))
+                    }
+                    if f > 0.01f32 {
+                        let lc = lane_color(lane.to_u8())
+                        let top_c = lc.scale_alpha(f * 0.52f32)
+                        let bot_c = lc.scale_alpha(0.0f32)
+                        let bx = mid_x - 27.0f32 * s
+                        let bw = 54.0f32 * s
+                        let by0 = receptor_y - 24.0f32 * s
+                        let by1 = receptor_y + 210.0f32 * s
+                        c.tri(ui.canvas.Pt.new(bx, by0), ui.canvas.Pt.new(bx + bw, by0), ui.canvas.Pt.new(bx + bw, by1), top_c, top_c, bot_c, 0u32)
+                        c.tri(ui.canvas.Pt.new(bx, by0), ui.canvas.Pt.new(bx + bw, by1), ui.canvas.Pt.new(bx, by1), top_c, bot_c, bot_c, 0u32)
+                    }
+                    draw_fnf_arrow(mut c, mid_x, receptor_y, lane.to_u8(), (0.90f32 + f * 0.18f32) * s, f > 0.1f32, f > 0.65f32)
+                }
+
+                // Scrolling beat lines
+                let rem = song_ms - (beatblood_core.floor_i64(song_ms / beat_ms).to_f64() * beat_ms)
+                let off_ms = beat_ms - rem
+                let beat_st = ui.canvas.StrokeStyle { width: 1.0f32, ink: ui.Color.srgb(209u8, 205u8, 255u8, 0.16) }
+                for k in 0u64..8u64 {
+                    let y = receptor_y + ((off_ms + k.to_f64() * beat_ms).to_f32() * speed * s)
+                    if y > body_h - 60.0f32 * s { break }
+                    c.line(ui.canvas.Pt.new(12.0f32 * s, y), ui.canvas.Pt.new(pw - 12.0f32 * s, y), beat_st)
+                }
+
+                // Pending scrolling arrows (clipped to highway area)
+                c.set_clip(ui.Rect.new(4.0f32 * s, 4.0f32 * s, pw - 8.0f32 * s, body_h - 56.0f32 * s))
+                for i in 0u64..p.fnf_notes.len() {
+                    let n = p.fnf_notes[i]
+                    if n.status != 0u8 { continue }
+                    let ny = receptor_y + ((n.target_ms - song_ms).to_f32() * speed * s)
+                    if ny < -10.0f32 * s || ny > body_h - 36.0f32 * s { continue }
+                    let mx = (41.0f32 + n.lane.to_f32() * 58.0f32) * s
+                    draw_fnf_arrow(mut c, mx, ny, n.lane, s, true, false)
+                }
+                c.clear_clip()
+
+                // Bottom progress pips
+                if total_notes > 0u64 {
+                    let span = (218.0f32 * s) / total_notes.to_f32()
+                    let py = body_h - 16.0f32 * s
+                    for i in 0u64..total_notes {
+                        let st_u8 = p.fnf_notes[i].status
+                        let pcol = if st_u8 == 0u8 { ui.Color.srgb(57u8, 54u8, 83u8, 1.0) }
+                            else if st_u8 == 2u8 { col_crimson() }
+                            else { accent }
+                        let pw_seg = if span > 4.0f32 * s { span - 3.0f32 * s } else { span * 0.75f32 }
+                        fill_rect_pts(mut c, 18.0f32 * s + i.to_f32() * span, py, pw_seg, 6.0f32 * s, pcol)
+                    }
+                }
+            }
+
+            // Popup grade text inside bottom of highway
+            if vis.popup_timer > 0.0f32 && !vis.popup_text.is_empty() {
+                let pcol = if vis.popup_kind == 1u8 { col_yellow() }
+                    else if vis.popup_kind == 2u8 { col_cyan() }
+                    else if vis.popup_kind == 3u8 { col_mint() }
+                    else { col_crimson() }
+                let pop_st = v.style(ui.Style {
+                    color: .Some(pcol),
+                    opacity: clamp_f32(vis.popup_timer * 7.0f32, 0.0f32, 1.0f32),
+                    font: font_italic(24.0f32 * s, .Center),
+                })
+                v.col("popup_pos", ui.Box {
+                    w: .Fill,
+                    h: .Fill,
+                    align: .Center,
+                    justify: .End,
+                    pad: ui.Insets { left: 0.0f32, top: 0.0f32, right: 0.0f32, bottom: 26.0f32 * s },
+                }) { mut v =>
+                    v.text_box("pop", vis.popup_text, .Fill, .Hug, pop_st)
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// Bottom Beat Track & Action Key Strip — 100% Blood
+// =========================================================================
+
+priv fn draw_beat_track(m: UiModel, me: HudPlayer, mut v: ui.View<Msg>, s: f32) {
+    let tw = 456.0f32 * s
+    let th = 42.0f32 * s
+    let phase = m.beat_phase
+    let on_beat = phase < 0.16f32 || phase > 0.84f32
+    let (grade_txt, grade_col) = if me.grade_timer_ms > 0.0 { grade_label_and_color(me.last_grade) } else { ("", col_white()) }
+
+    let grade_st = v.style(ui.Style {
+        color: .Some(grade_col),
+        font: font_italic(25.0f32 * s, .Right),
+    })
+
+    v.row("beat_row", ui.Box { w: .Hug, h: .Hug, gap: 14.0f32 * s, align: .Center }) { mut v =>
+        v.text_box("grade_lbl", grade_txt, .Fixed { pt: 124.0f32 * s }, .Hug, grade_st)
+        v.canvas("beat_track", ui.Size { w: tw, h: th }) { mut c, _ =>
+            let mid_y = th * 0.5f32
+            let cx = tw * 0.5f32
+            // Housing bar
+            fill_rect_pts(mut c, 6.0f32 * s, 9.0f32 * s, tw - 12.0f32 * s, th - 18.0f32 * s, ui.Color.srgb(6u8, 7u8, 25u8, 0.94))
+            stroke_poly(
+                mut c,
+                [
+                    ui.canvas.Pt.new(6.0f32 * s, 9.0f32 * s),
+                    ui.canvas.Pt.new(tw - 6.0f32 * s, 9.0f32 * s),
+                    ui.canvas.Pt.new(tw - 14.0f32 * s, th - 9.0f32 * s),
+                    ui.canvas.Pt.new(14.0f32 * s, th - 9.0f32 * s),
+                ],
+                true,
+                1.5f32,
+                ui.Color.srgb(67u8, 69u8, 96u8, 1.0),
+            )
+            // Center horizontal rail
+            let rail_st = ui.canvas.StrokeStyle { width: 2.0f32 * s, ink: ui.Color.srgb(101u8, 100u8, 129u8, 1.0) }
+            c.line(ui.canvas.Pt.new(18.0f32 * s, mid_y), ui.canvas.Pt.new(tw - 18.0f32 * s, mid_y), rail_st)
+            // Tick marks
+            let tick_st = ui.canvas.StrokeStyle { width: 1.5f32 * s, ink: ui.Color.srgb(175u8, 175u8, 211u8, 0.55) }
+            for k in 0u64..16u64 {
+                let tx = (36.0f32 + k.to_f32() * 25.5f32) * s
+                c.line(ui.canvas.Pt.new(tx, mid_y - 4.0f32 * s), ui.canvas.Pt.new(tx, mid_y + 4.0f32 * s), tick_st)
+            }
+            // Converging beat pulse chevrons (cyan from left, crimson from right)
+            let span = (tw - 68.0f32 * s) * 0.5f32
+            let lx = 34.0f32 * s + phase * span
+            let rx = tw - 34.0f32 * s - phase * span
+            let mh = 10.0f32 * s
+            let mw = 9.0f32 * s
+            c.tri_solid(ui.canvas.Pt.new(lx - mw * 0.5f32, mid_y - mh), ui.canvas.Pt.new(lx + mw * 0.6f32, mid_y), ui.canvas.Pt.new(lx - mw * 0.5f32, mid_y + mh), col_cyan(), 0u32)
+            c.tri_solid(ui.canvas.Pt.new(rx + mw * 0.5f32, mid_y - mh), ui.canvas.Pt.new(rx - mw * 0.6f32, mid_y), ui.canvas.Pt.new(rx + mw * 0.5f32, mid_y + mh), col_crimson(), 0u32)
+
+            // Center diamond
+            let dr = if on_beat { 16.5f32 * s } else { 14.5f32 * s }
+            let d_fill = if on_beat { col_yellow() } else { ui.Color.srgb(13u8, 11u8, 32u8, 1.0) }
+            let d_top = ui.canvas.Pt.new(cx, mid_y - dr)
+            let d_r = ui.canvas.Pt.new(cx + dr, mid_y)
+            let d_bot = ui.canvas.Pt.new(cx, mid_y + dr)
+            let d_l = ui.canvas.Pt.new(cx - dr, mid_y)
+            fill_quad(mut c, d_top, d_r, d_bot, d_l, d_fill)
+            stroke_poly(mut c, [d_top, d_r, d_bot, d_l], true, 2.0f32 * s, col_white())
+
+            // Mini bolt in diamond center
+            let b_col = if on_beat { col_dark_ink() } else { col_white() }
+            c.tri_solid(ui.canvas.Pt.new(cx + 1.0f32 * s, mid_y - 8.0f32 * s), ui.canvas.Pt.new(cx - 5.0f32 * s, mid_y + 1.0f32 * s), ui.canvas.Pt.new(cx + 1.0f32 * s, mid_y + 1.0f32 * s), b_col, 0u32)
+            c.tri_solid(ui.canvas.Pt.new(cx - 1.0f32 * s, mid_y - 1.0f32 * s), ui.canvas.Pt.new(cx + 5.0f32 * s, mid_y - 1.0f32 * s), ui.canvas.Pt.new(cx - 1.0f32 * s, mid_y + 8.0f32 * s), b_col, 0u32)
+        }
+        v.spacer("grade_bal", .Fixed { pt: 124.0f32 * s }, .Fixed { pt: 1.0f32 })
+    }
+}
+
+priv fn draw_action_key(
+    mut v: ui.View<Msg>,
+    key: str,
+    letter: str,
+    index: u8,
+    me: HudPlayer,
+    s: f32,
+) {
+    let solo = index > 1u8
+    let tone = if solo { col_yellow() } else if index == 1u8 { col_mint() } else { col_cyan() }
+
+    let ready = false
+    let playing = false
+    let fill_pct = 0.0f32
+    let cd_left: i64 = 0
+    let label_txt = ""
+
+    if solo {
+        let slot = index - 2u8
+        let cost = beatblood_core.ability_hype_cost(slot)
+        label_txt = char_ability_short(me.char_id, slot)
+        playing = me.fnf_active && me.fnf_slot == slot
+        ready = playing || me.hype >= cost
+        fill_pct = clamp_f32(me.hype.to_f32() / cost.to_f32(), 0.0f32, 1.0f32)
+    } else {
+        cd_left = if index == 1u8 { me.barrier_cd } else { me.shot_cd }
+        ready = cd_left == 0
+        let max_cd = if index == 1u8 { 3.0f32 } else { 2.0f32 }
+        fill_pct = clamp_f32(1.0f32 - cd_left.to_f32() / max_cd, 0.0f32, 1.0f32)
+    }
+
+    let bg = if playing { tone } else if ready { ui.Color.srgb(25u8, 25u8, 43u8, 0.96) } else { ui.Color.srgb(9u8, 9u8, 29u8, 0.94) }
+    let border = if ready || playing { tone } else { col_border_dim() }
+    let fg = if playing { col_dark_ink() } else if ready { col_white() } else { ui.Color.srgb(178u8, 181u8, 203u8, 1.0) }
+    let badge_bg = if playing { col_dark_ink() } else if ready { tone } else { ui.Color.srgb(16u8, 16u8, 36u8, 1.0) }
+    let badge_fg = if playing { col_yellow() } else if ready { col_dark_ink() } else { col_muted() }
+
+    let tile_w = if solo { 138.0f32 * s } else { 78.0f32 * s }
+    let tile_h = 50.0f32 * s
+
+    let tile_st = v.style(ui.Style {
+        bg: .Some(bg),
+        border: .Some(border),
+        border_w: 1.5f32,
+        radius: 3.0f32 * s,
+        clip_children: true,
+    })
+    let badge_box_st = v.style(ui.Style {
+        bg: .Some(badge_bg),
+        border: .Some(if ready { tone } else { ui.Color.srgb(106u8, 107u8, 133u8, 1.0) }),
+        border_w: 1.0f32,
+        radius: 2.0f32 * s,
+    })
+    let badge_txt_st = v.style(ui.Style {
+        color: .Some(badge_fg),
+        font: font_barlow(18.0f32 * s, .Center),
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(fg),
+        font: font_barlow(14.0f32 * s, .Left),
+    })
+    let cd_st = v.style(ui.Style {
+        color: .Some(col_yellow_hi()),
+        font: font_barlow(20.0f32 * s, .Center),
+    })
+
+    let action_code: u8 = if index == 0u8 { 5u8 }
+        else if index == 1u8 { 6u8 }
+        else if index == 2u8 { 14u8 }
+        else if index == 3u8 { 15u8 }
+        else { 16u8 }
+
+    v.col(key, ui.Box { w: .Fixed { pt: tile_w }, h: .Fixed { pt: tile_h }, justify: .SpaceBetween, style: tile_st }) { mut v =>
+        v.on_click(Msg.GameAction { code: action_code })
+        v.row("inner", ui.Box {
+            w: .Fill,
+            h: .Fixed { pt: tile_h - 4.0f32 * s },
+            gap: 9.0f32 * s,
+            align: .Center,
+            pad: ui.Insets.xy(10.0f32 * s, 0.0f32),
+        }) { mut v =>
+            v.row("code_box", ui.Box {
+                w: .Fixed { pt: 26.0f32 * s },
+                h: .Fixed { pt: 28.0f32 * s },
+                align: .Center,
+                justify: .Center,
+                style: badge_box_st,
+            }) { mut v =>
+                v.text("code", letter, badge_txt_st)
+            }
+            if solo {
+                v.text("ab", label_txt, lbl_st)
+            } else if cd_left > 0 {
+                v.text_box("cd", "${cd_left}", .Fixed { pt: 24.0f32 * s }, .Hug, cd_st)
+            } else {
+                let isz = 21.0f32 * s
+                let ic_col = if ready { tone } else { col_muted() }
+                v.canvas("ic", ui.Size { w: isz, h: isz }) { mut c, _ =>
+                    if index == 0u8 { draw_icon_attack(mut c, isz, ic_col) }
+                    else { draw_icon_shield(mut c, isz, ic_col) }
+                }
+            }
+        }
+        // Bottom charge bar
+        let bar_h = 3.5f32 * s
+        v.canvas("fill", ui.Size { w: tile_w, h: bar_h }) { mut c, _ =>
+            let fw = tile_w * fill_pct
+            if fw > 0.5f32 {
+                fill_rect_pts(mut c, 0.0f32, 0.0f32, fw, bar_h, tone)
+            }
+        }
+    }
+}
+
+pub fn draw_hud(m: UiModel, mut v: ui.View<Msg>, vw: f32, vh: f32) {
+    let s = ui_scale(vw, vh)
+    let loc = m.local_slot.to_u64()
+    let opp = 1u64 - loc
+    let me = m.players[loc]
+    let p0 = m.players[0u64]
+    let p1 = m.players[1u64]
+
+    let pad_x = 28.0f32 * s
+    let pad_top = 20.0f32 * s
+    let pad_bot = 18.0f32 * s
+
+    v.stack("hud_root", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh } }) { mut v =>
+        // Layer 0: Subtle top/bottom contrast scrims
+        v.col("hud_scrims", ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween }) { mut v =>
+            let top_s = v.style(ui.Style {
+                gradient: .Some(ui.Gradient {
+                    from: ui.Color.srgb(4u8, 3u8, 24u8, 0.85),
+                    to: ui.Color.srgb(4u8, 3u8, 24u8, 0.0),
+                    vertical: true,
+                }),
+            })
+            let bot_s = v.style(ui.Style {
+                gradient: .Some(ui.Gradient {
+                    from: ui.Color.srgb(3u8, 3u8, 22u8, 0.0),
+                    to: ui.Color.srgb(3u8, 3u8, 22u8, 0.90),
+                    vertical: true,
+                }),
+            })
+            v.rect("t_scrim", ui.Box { w: .Fill, h: .Fixed { pt: vh * 0.16f32 }, style: top_s })
+            v.rect("b_scrim", ui.Box { w: .Fill, h: .Fixed { pt: vh * 0.15f32 }, style: bot_s })
+        }
+
+        // Layer 1: Top Bars, Side FNF Lanes, Bottom Action Strip
+        v.col("hud_main", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            justify: .SpaceBetween,
+            pad: ui.Insets { left: pad_x, top: pad_top, right: pad_x, bottom: pad_bot },
+        }) { mut v =>
+            // Top Row: P1 Bar | Center Score & Buttons | P2 Bar
+            v.row("top_row", ui.Box { w: .Fill, h: .Hug, align: .Start, justify: .SpaceBetween }) { mut v =>
+                draw_life_bar(mut v, "p1_life", p0, m.win_score, false, s)
+
+                // Center Score + Utility Buttons + Combo / Banner
+                v.col("center_hud", ui.Box { w: .Hug, h: .Hug, gap: 8.0f32 * s, align: .Center }) { mut v =>
+                    let score_st = v.style(ui.Style {
+                        color: .Some(col_white()),
+                        font: font_italic(34.0f32 * s, .Center),
+                    })
+                    v.row("score_row", ui.Box { w: .Hug, h: .Hug, gap: 10.0f32 * s, align: .Center }) { mut v =>
+                        draw_icon_square_btn(mut v, "hud_mute", s * 0.86f32, false, if m.muted { 2u8 } else { 1u8 }, Msg.ToggleMute)
+                        v.text_box("score_val", pad_score_6(me.combo_score), .Fixed { pt: 160.0f32 * s }, .Hug, score_st)
+                        draw_icon_square_btn(mut v, "hud_back", s * 0.86f32, false, 3u8, Msg.BackToLobby)
+                    }
+                    if m.banner_timer > 0.0f32 && !m.banner_text.is_empty() {
+                        let ban_box_st = v.style(ui.Style {
+                            bg: .Some(ui.Color.srgb(8u8, 4u8, 22u8, 0.94)),
+                            border: .Some(banner_color(m.banner_kind)),
+                            border_w: 2.0f32,
+                            radius: 3.0f32 * s,
+                            pad: ui.Insets.xy(20.0f32 * s, 5.0f32 * s),
+                        })
+                        let ban_txt_st = v.style(ui.Style {
+                            color: .Some(banner_color(m.banner_kind)),
+                            font: font_italic(34.0f32 * s, .Center),
+                        })
+                        v.row("banner_box", ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: ban_box_st }) { mut v =>
+                            v.text("banner", m.banner_text, ban_txt_st)
+                        }
+                    } else if me.combo > 0 {
+                        let cbg = v.style(ui.Style {
+                            bg: .Some(ui.Color.srgb(9u8, 5u8, 25u8, 0.92)),
+                            border: .Some(col_yellow()),
+                            border_w: 2.0f32,
+                            radius: 3.0f32 * s,
+                            pad: ui.Insets.xy(16.0f32 * s, 4.0f32 * s),
+                        })
+                        let cnt_st = v.style(ui.Style {
+                            color: .Some(col_yellow()),
+                            font: font_barlow(26.0f32 * s, .Center),
+                        })
+                        let mult_st = v.style(ui.Style {
+                            color: .Some(col_white()),
+                            font: font_barlow(13.0f32 * s, .Center),
+                        })
+                        v.row("combo_badge", ui.Box { w: .Hug, h: .Hug, gap: 10.0f32 * s, align: .Center, style: cbg }) { mut v =>
+                            v.text("cc", "${me.combo}×", cnt_st)
+                            v.text("cm", format_mult(me.combo_mult_pct), mult_st)
+                        }
+                    }
+                }
+
+                draw_life_bar(mut v, "p2_life", p1, m.win_score, true, s)
+            }
+
+            // Middle Row: Side FNF Rhythm Highways (Opponent on left, Local Player on right)
+            v.row("fnf_row", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                if m.players[opp].fnf_active {
+                    draw_fnf_lane(mut v, "fnf_opp", m.players[opp], m.lane_vis[1u64], m.song_time_ms, m.bpm, s)
+                } else {
+                    v.spacer("fnf_opp_empty", .Fixed { pt: 1.0f32 }, .Fixed { pt: 1.0f32 })
+                }
+                if m.players[loc].fnf_active {
+                    draw_fnf_lane(mut v, "fnf_me", m.players[loc], m.lane_vis[0u64], m.song_time_ms, m.bpm, s)
+                } else {
+                    v.spacer("fnf_me_empty", .Fixed { pt: 1.0f32 }, .Fixed { pt: 1.0f32 })
+                }
+            }
+
+            // Bottom Action Strip: Beat Track + 5 Action Key Tiles
+            v.col("action_strip", ui.Box { w: .Fill, h: .Hug, gap: 9.0f32 * s, align: .Center }) { mut v =>
+                draw_beat_track(m, me, mut v, s)
+                v.row("keys_row", ui.Box { w: .Hug, h: .Hug, gap: 8.0f32 * s, align: .Center }) { mut v =>
+                    draw_action_key(mut v, "k_a", "A", 0u8, me, s)
+                    draw_action_key(mut v, "k_s", "S", 1u8, me, s)
+                    v.spacer("split_gap", .Fixed { pt: 12.0f32 * s }, .Fixed { pt: 1.0f32 })
+                    draw_action_key(mut v, "k_q", "Q", 2u8, me, s)
+                    draw_action_key(mut v, "k_w", "W", 3u8, me, s)
+                    draw_action_key(mut v, "k_e", "E", 4u8, me, s)
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// Match-Over Overlay — 100% Blood
+// =========================================================================
+
+pub fn draw_match_over(m: UiModel, mut v: ui.View<Msg>, vw: f32, vh: f32) {
+    let s = ui_scale(vw, vh)
+    let win = m.outcome > 0i8
+    let title_txt = if win { "VICTORY" } else { "DEFEAT" }
+    let title_col = if win { col_yellow() } else { col_white() }
+    let score_line = "${m.result_my_score} — ${m.result_opp_score} · SCORE ${m.result_combo_score}"
+
+    v.stack("match_over_root", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh } }) { mut v =>
+        // Horizontal scrim shading right side behind result text
+        let side_scrim = v.style(ui.Style {
+            gradient: .Some(ui.Gradient {
+                from: ui.Color.srgb(5u8, 2u8, 19u8, 0.0),
+                to: ui.Color.srgb(5u8, 2u8, 19u8, 0.82),
+                vertical: false,
+            }),
+        })
+        v.rect("mo_scrim", ui.Box { w: .Fill, h: .Fill, style: side_scrim })
+
+        v.row("mo_align", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            align: .Center,
+            justify: .End,
+            pad: ui.Insets { left: 0.0f32, top: 0.0f32, right: 86.0f32 * s, bottom: 0.0f32 },
+        }) { mut v =>
+            let title_st = v.style(ui.Style {
+                color: .Some(title_col),
+                font: font_anton(136.0f32 * s, .Center),
+            })
+            let shadow_st = v.style(ui.Style {
+                color: .Some(col_crimson()),
+                font: font_anton(136.0f32 * s, .Center),
+            })
+            let score_st = v.style(ui.Style {
+                color: .Some(col_white()),
+                font: font_italic(28.0f32 * s, .Center),
+            })
+            let rematch_st = v.style(ui.Style {
+                bg: .Some(col_yellow()),
+                hover_bg: .Some(col_white()),
+                border: .Some(col_crimson()),
+                border_w: 2.0f32,
+                color: .Some(col_dark_ink()),
+                radius: 3.0f32 * s,
+                font: font_barlow(24.0f32 * s, .Center),
+            })
+            let lobby_st = v.style(ui.Style {
+                bg: .Some(ui.Color.srgb(33u8, 27u8, 60u8, 0.96)),
+                hover_bg: .Some(col_panel_hover()),
+                border: .Some(col_border()),
+                hover_border: .Some(col_white()),
+                border_w: 1.5f32,
+                color: .Some(col_white()),
+                radius: 3.0f32 * s,
+                font: font_barlow(24.0f32 * s, .Center),
+            })
+
+            v.col("mo_card", ui.Box { w: .Fixed { pt: 580.0f32 * s }, h: .Hug, gap: 22.0f32 * s, align: .Center }) { mut v =>
+                v.image("mo_logo", ui.Size { w: 300.0f32 * s, h: 80.0f32 * s }, img_slot(IMG_LOGO))
+                // Offset crimson arcade drop shadow + primary display headline
+                v.stack("title_stack", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    v.col("sh_off", ui.Box {
+                        w: .Fill,
+                        h: .Hug,
+                        pad: ui.Insets { left: 7.0f32 * s, top: 6.0f32 * s, right: 0.0f32, bottom: 0.0f32 },
+                    }) { mut v =>
+                        v.text_box("mo_shadow", title_txt, .Fill, .Hug, shadow_st)
+                    }
+                    v.text_box("mo_title", title_txt, .Fill, .Hug, title_st)
+                }
+                v.text_box("mo_score", score_line, .Fill, .Hug, score_st)
+                v.spacer("mo_gap", .Fixed { pt: 1.0f32 }, .Fixed { pt: 16.0f32 * s })
+                v.row("mo_btns", ui.Box { w: .Hug, h: .Hug, gap: 16.0f32 * s, align: .Center }) { mut v =>
+                    v.button_box("rematch_btn", "REMATCH", .Fixed { pt: 220.0f32 * s }, .Fixed { pt: 62.0f32 * s }, rematch_st, Msg.Rematch)
+                    v.button_box("mo_lobby_btn", "LOBBY", .Fixed { pt: 170.0f32 * s }, .Fixed { pt: 62.0f32 * s }, lobby_st, Msg.BackToLobby)
+                }
+            }
+        }
+    }
+}

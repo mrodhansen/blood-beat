@@ -1,0 +1,452 @@
+namespace beatblood_ui
+
+// =========================================================================
+// Pure Blood UI State, Match Snapshot, Messages, and Host Command Queue
+// =========================================================================
+
+@derive(Copy, Eq)
+pub enum Screen {
+    Lobby,
+    Match,
+    MatchOver,
+}
+
+@derive(Copy, Eq)
+pub struct HudFnfNote {
+    pub lane: u8,
+    pub target_ms: f64,
+    pub status: u8, // 0=pending, 1=hit, 2=missed
+}
+
+pub struct HudPlayer {
+    pub id: u8,
+    pub char_id: u8,
+    pub hp: i64,
+    pub max_hp: i64,
+    pub score: i64,
+    pub hype: i64,
+    pub combo: i64,
+    pub combo_score: i64,
+    pub combo_mult_pct: i64,
+    pub shot_cd: i64,
+    pub barrier_cd: i64,
+    pub last_grade: u8, // 0=none, 1=perfect, 2=great, 3=good, 4=miss
+    pub grade_timer_ms: f64,
+    pub fnf_active: bool,
+    pub fnf_slot: u8,
+    pub fnf_hits: i64,
+    pub fnf_notes: Vec<HudFnfNote>,
+}
+
+pub fn HudPlayer.default_for(id: u8, char_id: u8) -> HudPlayer {
+    HudPlayer {
+        id: id,
+        char_id: char_id,
+        hp: 100,
+        max_hp: 100,
+        score: 0,
+        hype: 25,
+        combo: 0,
+        combo_score: 0,
+        combo_mult_pct: 100,
+        shot_cd: 0,
+        barrier_cd: 0,
+        last_grade: 0u8,
+        grade_timer_ms: 0.0,
+        fnf_active: false,
+        fnf_slot: 0u8,
+        fnf_hits: 0,
+        fnf_notes: Vec.new<HudFnfNote>(),
+    }
+}
+
+pub struct FnfLaneVisual {
+    pub flashes: [f32; 4],
+    pub popup_text: str,
+    pub popup_kind: u8, // 0=none, 1=sick(yellow), 2=great(cyan), 3=good(mint), 4=miss(crimson)
+    pub popup_timer: f32,
+}
+
+pub fn FnfLaneVisual.new() -> FnfLaneVisual {
+    FnfLaneVisual {
+        flashes: [0.0f32, 0.0f32, 0.0f32, 0.0f32],
+        popup_text: "",
+        popup_kind: 0u8,
+        popup_timer: 0.0f32,
+    }
+}
+
+pub fn FnfLaneVisual.reset(mut v: FnfLaneVisual) {
+    v.flashes = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    v.popup_text = ""
+    v.popup_kind = 0u8
+    v.popup_timer = 0.0f32
+}
+
+pub fn FnfLaneVisual.trigger(mut v: FnfLaneVisual, lane: u8, text: str, kind: u8) {
+    if lane < 4u8 {
+        v.flashes[lane.to_u64()] = 1.0f32
+    }
+    v.popup_text = text.clone()
+    v.popup_kind = kind
+    v.popup_timer = 0.36f32
+}
+
+pub fn FnfLaneVisual.decay(mut v: FnfLaneVisual, dt: f32, active: bool) {
+    if !active {
+        v.reset()
+        return
+    }
+    for i in 0u64..4u64 {
+        let next = v.flashes[i] - dt * 4.12f32
+        v.flashes[i] = if next > 0.0f32 { next } else { 0.0f32 }
+    }
+    if v.popup_timer > 0.0f32 {
+        let next = v.popup_timer - dt
+        v.popup_timer = if next > 0.0f32 { next } else { 0.0f32 }
+    }
+}
+
+// Host command codes returned to the thin browser shell
+pub const CMD_START_CPU: u32 = 1u32
+pub const CMD_CREATE_ROOM: u32 = 2u32
+pub const CMD_JOIN_ROOM: u32 = 3u32
+pub const CMD_TOGGLE_MUTE: u32 = 4u32
+pub const CMD_BACK_LOBBY: u32 = 5u32
+pub const CMD_REMATCH: u32 = 6u32
+pub const CMD_TRACK_SELECTED: u32 = 7u32
+pub const CMD_GAME_ACTION: u32 = 8u32
+
+@derive(Copy, Eq)
+pub struct HostCmd {
+    pub kind: u32,
+    pub arg0: u32,
+    pub arg1: u32,
+}
+
+pub struct UiModel {
+    pub screen: Screen,
+    pub ready: bool,
+    pub mode: u8,          // 0 = VS CPU, 1 = ONLINE
+    pub p1_char: u8,       // 0 = VEX, 1 = BASTION, 2 = LYRA
+    pub p2_char: u8,
+    pub result_char: u8,
+    pub track_id: u8,      // 0 = CYBER FUNK, 1 = BLOOD DRIVE, 2 = NEURO BOSS
+    pub cpu_diff: u8,      // 0 = CHILL, 1 = GROOVE, 2 = HYPER
+    pub muted: bool,
+    pub controls_open: bool,
+    pub local_slot: u8,
+    pub outcome: i8,       // 0 = none, 1 = win, -1 = lose
+
+    // Online lobby state
+    pub room_code_input: str,
+    pub online_status: str,
+    pub online_code: str,
+
+    // Live match HUD state
+    pub win_score: i64,
+    pub bpm: f64,
+    pub song_time_ms: f64,
+    pub beat_phase: f32,
+    pub players: Vec<HudPlayer>,
+
+    // Match over display
+    pub result_my_score: i64,
+    pub result_opp_score: i64,
+    pub result_combo_score: i64,
+
+    // Ephemeral visual timers
+    pub banner_text: str,
+    pub banner_kind: u8, // 0=white, 1=cyan, 2=yellow, 3=mint, 4=crimson
+    pub banner_timer: f32,
+    pub lane_vis: Vec<FnfLaneVisual>, // [0] = local player, [1] = opponent
+
+    // Outbound host command queue drained by browser shell
+    pub cmds: Vec<HostCmd>,
+}
+
+pub fn UiModel.new() -> UiModel {
+    let players = Vec.with_capacity<HudPlayer>(2u64)
+    players.push(HudPlayer.default_for(0u8, 0u8))
+    players.push(HudPlayer.default_for(1u8, 1u8))
+    let lvis = Vec.with_capacity<FnfLaneVisual>(2u64)
+    lvis.push(FnfLaneVisual.new())
+    lvis.push(FnfLaneVisual.new())
+    UiModel {
+        screen: Screen.Lobby,
+        ready: false,
+        mode: 0u8,
+        p1_char: 0u8,
+        p2_char: 1u8,
+        result_char: 0u8,
+        track_id: 1u8,
+        cpu_diff: 1u8,
+        muted: false,
+        controls_open: false,
+        local_slot: 0u8,
+        outcome: 0i8,
+        room_code_input: "",
+        online_status: "",
+        online_code: "",
+        win_score: beatblood_core.WIN_SCORE,
+        bpm: 130.0,
+        song_time_ms: 0.0,
+        beat_phase: 0.0f32,
+        players: move players,
+        result_my_score: 0,
+        result_opp_score: 0,
+        result_combo_score: 0,
+        banner_text: "",
+        banner_kind: 0u8,
+        banner_timer: 0.0f32,
+        lane_vis: move lvis,
+        cmds: Vec.new<HostCmd>(),
+    }
+}
+
+pub fn UiModel.push_cmd(mut m: UiModel, kind: u32, arg0: u32, arg1: u32) {
+    m.cmds.push(HostCmd { kind, arg0, arg1 })
+}
+
+pub fn UiModel.show_banner(mut m: UiModel, text: str, kind: u8, secs: f32) {
+    m.banner_text = text.clone()
+    m.banner_kind = kind
+    m.banner_timer = secs
+}
+
+pub fn UiModel.enter_arena(mut m: UiModel, local_slot: u8) {
+    m.local_slot = if local_slot == 1u8 { 1u8 } else { 0u8 }
+    m.outcome = 0i8
+    m.screen = Screen.Match
+    m.controls_open = false
+    m.banner_timer = 0.0f32
+    m.banner_text = ""
+    m.lane_vis[0u64].reset()
+    m.lane_vis[1u64].reset()
+}
+
+pub fn UiModel.return_to_lobby(mut m: UiModel) {
+    m.screen = Screen.Lobby
+    m.outcome = 0i8
+    m.controls_open = false
+    m.banner_timer = 0.0f32
+    m.banner_text = ""
+    m.online_status = ""
+    m.online_code = ""
+    m.lane_vis[0u64].reset()
+    m.lane_vis[1u64].reset()
+}
+
+pub fn UiModel.advance_timers(mut m: UiModel, dt: f32) {
+    if m.banner_timer > 0.0f32 {
+        let next = m.banner_timer - dt
+        m.banner_timer = if next > 0.0f32 { next } else { 0.0f32 }
+        if m.banner_timer <= 0.0f32 {
+            m.banner_text = ""
+        }
+    }
+    let loc = m.local_slot.to_u64()
+    let opp = 1u64 - loc
+    m.lane_vis[0u64].decay(dt, m.players[loc].fnf_active)
+    m.lane_vis[1u64].decay(dt, m.players[opp].fnf_active)
+}
+
+pub fn UiModel.handle_event(mut m: UiModel, kind: u8, actor: u8, x: i64, value: i64, extra: i64) {
+    if kind == beatblood_core.EV_COUNTDOWN {
+        if value == 3 { m.show_banner("READY", 1u8, 0.7f32) }
+        else if value == 2 { m.show_banner("SET", 2u8, 0.7f32) }
+        else if value == 1 { m.show_banner("START!", 3u8, 0.85f32) }
+    } else if kind == beatblood_core.EV_FNF_HIT {
+        let slot = if actor == m.local_slot { 0u64 } else { 1u64 }
+        let txt = if extra >= 3 { "SICK!" } else if extra == 2 { "GREAT" } else { "GOOD" }
+        let col = if extra >= 3 { 1u8 } else if extra == 2 { 2u8 } else { 3u8 }
+        m.lane_vis[slot].trigger(x.to_u8(), txt, col)
+    } else if kind == beatblood_core.EV_FNF_MISS {
+        let slot = if actor == m.local_slot { 0u64 } else { 1u64 }
+        m.lane_vis[slot].trigger(x.to_u8(), "MISS", 4u8)
+    } else if kind == beatblood_core.EV_ABILITY_FIRE {
+        if extra == 1 { m.show_banner("ENCORE!", 2u8, 1.1f32) }
+    } else if kind == beatblood_core.EV_ROUND_WIN {
+        m.show_banner("K.O.", if actor == 0u8 { 1u8 } else { 4u8 }, 1.8f32)
+    }
+}
+
+priv fn grade_to_u8(g: beatblood_core.TimingGrade) -> u8 {
+    match g {
+        beatblood_core.TimingGrade.Perfect => 1u8,
+        beatblood_core.TimingGrade.Great => 2u8,
+        beatblood_core.TimingGrade.Good => 3u8,
+        beatblood_core.TimingGrade.Miss => 4u8,
+    }
+}
+
+priv fn note_status_to_u8(s: beatblood_core.NoteStatus) -> u8 {
+    match s {
+        beatblood_core.NoteStatus.Pending => 0u8,
+        beatblood_core.NoteStatus.Missed => 2u8,
+        _ => 1u8,
+    }
+}
+
+pub fn UiModel.sync_from_match(mut m: UiModel, st: beatblood_core.MatchState) {
+    let period = beatblood_core.beat_period_ms(st.bpm)
+    let beat_float = st.song_time_ms / period
+    let beat_idx = beatblood_core.floor_i64(beat_float)
+    let beat_phase = (beat_float - beat_idx.to_f64()).to_f32()
+
+    m.win_score = beatblood_core.WIN_SCORE
+    m.bpm = st.bpm
+    m.song_time_ms = st.song_time_ms
+    m.beat_phase = clamp_f32(beat_phase, 0.0f32, 1.0f32)
+
+    for i in 0u64..2u64 {
+        let p = st.players[i]
+        let shot_cd = if p.next_shot_beat > beat_idx { p.next_shot_beat - beat_idx } else { 0 }
+        let bar_cd = if p.next_barrier_beat > beat_idx { p.next_barrier_beat - beat_idx } else { 0 }
+        let notes = Vec.with_capacity<HudFnfNote>(p.fnf.notes.len())
+        for j in 0u64..p.fnf.notes.len() {
+            let n = p.fnf.notes[j]
+            notes.push(HudFnfNote {
+                lane: n.lane,
+                target_ms: n.target_ms,
+                status: note_status_to_u8(n.status),
+            })
+        }
+        m.players[i] = HudPlayer {
+            id: p.id,
+            char_id: p.character.to_u8(),
+            hp: p.hp,
+            max_hp: p.max_hp,
+            score: p.score,
+            hype: p.hype,
+            combo: p.combo,
+            combo_score: p.combo_score,
+            combo_mult_pct: beatblood_core.combo_multiplier_pct(p.combo),
+            shot_cd: shot_cd,
+            barrier_cd: bar_cd,
+            last_grade: grade_to_u8(p.last_grade),
+            grade_timer_ms: p.grade_timer_ms,
+            fnf_active: p.fnf.active,
+            fnf_slot: p.fnf.ability_slot,
+            fnf_hits: p.fnf.hits,
+            fnf_notes: move notes,
+        }
+    }
+
+    // Process events directly in Blood
+    for i in 0u64..st.events.len() {
+        let ev = st.events[i]
+        m.handle_event(ev.kind, ev.actor, ev.x, ev.value, ev.extra)
+    }
+
+    if st.phase is beatblood_core.MatchPhase.MatchOver {
+        if m.outcome == 0i8 {
+            let loc = m.local_slot.to_u64()
+            let opp = 1u64 - loc
+            let win = st.winner == m.local_slot.to_i64()
+            m.outcome = if win { 1i8 } else { -1i8 }
+            m.result_char = m.players[loc].char_id
+            m.result_my_score = m.players[loc].score
+            m.result_opp_score = m.players[opp].score
+            m.result_combo_score = m.players[loc].combo_score
+            m.screen = Screen.MatchOver
+        }
+    } else if m.outcome != 0i8 {
+        m.enter_arena(m.local_slot)
+    }
+}
+
+// Character & Track display metadata (single source of truth in Blood)
+pub fn char_name(id: u8) -> str {
+    if id == 1u8 { "BASTION" }
+    else if id == 2u8 { "LYRA" }
+    else { "VEX" }
+}
+
+pub fn char_ability_short(char_id: u8, slot: u8) -> str {
+    if char_id == 1u8 {
+        if slot == 0u8 { "AEGIS" } else if slot == 1u8 { "SEISMIC" } else { "REFLECT" }
+    } else if char_id == 2u8 {
+        if slot == 0u8 { "BLINK" } else if slot == 1u8 { "MINES" } else { "NOVA" }
+    } else {
+        if slot == 0u8 { "VOLLEY" } else if slot == 1u8 { "RAILGUN" } else { "BARRAGE" }
+    }
+}
+
+pub fn track_name(id: u8) -> str {
+    if id == 0u8 { "CYBER FUNK" }
+    else if id == 2u8 { "NEURO BOSS" }
+    else { "BLOOD DRIVE" }
+}
+
+pub fn track_bpm_label(id: u8) -> str {
+    if id == 0u8 { "120 BPM" }
+    else if id == 2u8 { "176 BPM" }
+    else { "130 BPM" }
+}
+
+pub fn diff_name(id: u8) -> str {
+    if id == 0u8 { "CHILL" }
+    else if id == 2u8 { "HYPER" }
+    else { "GROOVE" }
+}
+
+pub enum Msg {
+    SetMode { mode: u8 },
+    SetP1Char { char_id: u8 },
+    SetP2Char { char_id: u8 },
+    SetTrack { track_id: u8 },
+    SetCpuDiff { diff: u8 },
+    ToggleControls,
+    CloseControls,
+    ToggleMute,
+    StartLocal,
+    CreateRoom,
+    JoinRoom,
+    RoomCodeInput { value: str },
+    BackToLobby,
+    Rematch,
+    GameAction { code: u8 },
+}
+
+pub fn sanitize_room_code(raw: str) -> str {
+    let n = raw.len()
+    let out = Vec.new<u8>()
+    let count: u64 = 0u64
+    for i in 0u64..n {
+        if count >= 4u64 { break }
+        let ch = raw.byte(i)
+        if ch >= 97u8 && ch <= 122u8 {
+            out.push(ch - 32u8)
+            count += 1u64
+        } else if (ch >= 65u8 && ch <= 90u8) || (ch >= 48u8 && ch <= 57u8) {
+            out.push(ch)
+            count += 1u64
+        }
+    }
+    try { std.text.from_utf8_slice(out.view_of())? } catch { std.Malformed => "" }
+}
+
+pub fn pad_score_6(score: i64) -> str {
+    let s = if score < 0 { 0 } else { score }
+    let digits = "${s}"
+    let n = digits.len()
+    if n >= 6u64 { return digits }
+    let out = std.bytes.Bytes.new()
+    let zeros = 6u64 - n
+    for _i in 0u64..zeros {
+        out.push_str("0")
+    }
+    out.push_str(digits)
+    try { std.text.from_utf8_slice(out.view_of())? } catch { std.Malformed => digits }
+}
+
+pub fn format_mult(pct: i64) -> str {
+    let whole = pct / 100
+    let frac = pct % 100
+    if frac < 10 {
+        "${whole}.0${frac}×"
+    } else {
+        "${whole}.${frac}×"
+    }
+}

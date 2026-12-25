@@ -1,0 +1,120 @@
+namespace beatblood_ui
+
+// =========================================================================
+// Top-Level Blood UI Entry: draw + on + keyboard routing
+// =========================================================================
+
+pub fn draw(m: UiModel, mut v: ui.View<Msg>) {
+    let vp = v.vp()
+    let vw = if vp.w > 1.0f32 { vp.w } else { 1280.0f32 }
+    let vh = if vp.h > 1.0f32 { vp.h } else { 720.0f32 }
+
+    // Global keyboard bindings routed through Blood UI
+    match m.screen {
+        Screen.Lobby => {
+            if m.controls_open {
+                v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseControls)
+            }
+            draw_lobby(m, mut v, vw, vh)
+        }
+        Screen.Match => {
+            let loc = m.local_slot.to_u64()
+            let flipped = m.mode == 1u8 && m.local_slot == 1u8
+            let in_fnf = m.players[loc].fnf_active
+
+            let left_code: u8 = if in_fnf { 10u8 } else if flipped { 2u8 } else { 1u8 }
+            let right_code: u8 = if in_fnf { 13u8 } else if flipped { 1u8 } else { 2u8 }
+            let up_code: u8 = if in_fnf { 12u8 } else if flipped { 4u8 } else { 3u8 }
+            let down_code: u8 = if in_fnf { 11u8 } else if flipped { 3u8 } else { 4u8 }
+
+            v.key(ui.KeyIn.Left, ui.Mods {}, Msg.GameAction { code: left_code })
+            v.key(ui.KeyIn.Right, ui.Mods {}, Msg.GameAction { code: right_code })
+            v.key(ui.KeyIn.Up, ui.Mods {}, Msg.GameAction { code: up_code })
+            v.key(ui.KeyIn.Down, ui.Mods {}, Msg.GameAction { code: down_code })
+            v.key(ui.KeyIn.Char { ch: 97u32 }, ui.Mods {}, Msg.GameAction { code: 5u8 })  // a
+            v.key(ui.KeyIn.Char { ch: 65u32 }, ui.Mods {}, Msg.GameAction { code: 5u8 })  // A
+            v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods {}, Msg.GameAction { code: 6u8 }) // s
+            v.key(ui.KeyIn.Char { ch: 83u32 }, ui.Mods {}, Msg.GameAction { code: 6u8 })  // S
+            v.key(ui.KeyIn.Char { ch: 113u32 }, ui.Mods {}, Msg.GameAction { code: 14u8 }) // q
+            v.key(ui.KeyIn.Char { ch: 81u32 }, ui.Mods {}, Msg.GameAction { code: 14u8 })  // Q
+            v.key(ui.KeyIn.Char { ch: 119u32 }, ui.Mods {}, Msg.GameAction { code: 15u8 }) // w
+            v.key(ui.KeyIn.Char { ch: 87u32 }, ui.Mods {}, Msg.GameAction { code: 15u8 })  // W
+            v.key(ui.KeyIn.Char { ch: 101u32 }, ui.Mods {}, Msg.GameAction { code: 16u8 }) // e
+            v.key(ui.KeyIn.Char { ch: 69u32 }, ui.Mods {}, Msg.GameAction { code: 16u8 })  // E
+            if in_fnf {
+                v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.GameAction { code: 9u8 })
+            }
+            draw_hud(m, mut v, vw, vh)
+        }
+        Screen.MatchOver => {
+            draw_match_over(m, mut v, vw, vh)
+        }
+    }
+}
+
+pub fn on(mut m: UiModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        Msg.SetMode { mode } => {
+            m.mode = if mode == 1u8 { 1u8 } else { 0u8 }
+            m.controls_open = false
+        }
+        Msg.SetP1Char { char_id } => {
+            m.p1_char = if char_id <= 2u8 { char_id } else { 0u8 }
+            m.controls_open = false
+        }
+        Msg.SetP2Char { char_id } => {
+            m.p2_char = if char_id <= 2u8 { char_id } else { 0u8 }
+            m.controls_open = false
+        }
+        Msg.SetTrack { track_id } => {
+            m.track_id = if track_id <= 2u8 { track_id } else { 1u8 }
+            m.controls_open = false
+            m.push_cmd(CMD_TRACK_SELECTED, m.track_id.to_u32(), 0u32)
+        }
+        Msg.SetCpuDiff { diff } => {
+            m.cpu_diff = if diff <= 2u8 { diff } else { 1u8 }
+            m.controls_open = false
+        }
+        Msg.ToggleControls => {
+            m.controls_open = !m.controls_open
+        }
+        Msg.CloseControls => {
+            m.controls_open = false
+        }
+        Msg.ToggleMute => {
+            m.muted = !m.muted
+            m.push_cmd(CMD_TOGGLE_MUTE, if m.muted { 1u32 } else { 0u32 }, 0u32)
+        }
+        Msg.StartLocal => {
+            if m.ready {
+                m.enter_arena(0u8)
+                m.push_cmd(CMD_START_CPU, m.p1_char.to_u32(), m.p2_char.to_u32())
+            }
+        }
+        Msg.CreateRoom => {
+            m.online_status = "CONNECTING..."
+            m.push_cmd(CMD_CREATE_ROOM, m.p1_char.to_u32(), m.track_id.to_u32())
+        }
+        Msg.JoinRoom => {
+            m.online_status = "CONNECTING..."
+            m.push_cmd(CMD_JOIN_ROOM, m.p1_char.to_u32(), 0u32)
+        }
+        Msg.RoomCodeInput { value } => {
+            m.room_code_input = sanitize_room_code(value)
+        }
+        Msg.BackToLobby => {
+            m.return_to_lobby()
+            m.push_cmd(CMD_BACK_LOBBY, 0u32, 0u32)
+        }
+        Msg.Rematch => {
+            m.push_cmd(CMD_REMATCH, 0u32, 0u32)
+        }
+        Msg.GameAction { code } => {
+            if m.screen is Screen.Match && m.outcome == 0i8 {
+                let actor = if m.mode == 1u8 { m.local_slot.to_u32() } else { 0u32 }
+                m.push_cmd(CMD_GAME_ACTION, actor, code.to_u32())
+            }
+        }
+    }
+    move cmds
+}

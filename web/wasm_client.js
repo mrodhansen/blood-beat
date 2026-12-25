@@ -1,62 +1,9 @@
-// Thin zero-dependency WebAssembly bridge to the compiled Blood engine + Blood 3D renderer (beatblood.wasm).
-
-export const ACTION = {
-  MOVE_LEFT: 1,
-  MOVE_RIGHT: 2,
-  MOVE_UP: 3,
-  MOVE_DOWN: 4,
-  SHOOT: 5,
-  BUILD_BARRIER: 6,
-  CANCEL_ABILITY: 9,
-  FNF_LEFT: 10,
-  FNF_DOWN: 11,
-  FNF_UP: 12,
-  FNF_RIGHT: 13,
-  ABILITY_Q: 14,
-  ABILITY_W: 15,
-  ABILITY_E: 16,
-};
+// Thin zero-dependency WebAssembly bridge to the compiled Blood engine, 3D renderer, and Blood UI (`beatblood.wasm`).
 
 export const CHARACTERS = [
-  {
-    id: 0,
-    code: 'vex',
-    name: 'VEX',
-    color: '#00f0ff',
-    abilities: [
-      { key: 'Q', cost: 30, name: 'VOLLEY' },
-      { key: 'W', cost: 60, name: 'RAILGUN' },
-      { key: 'E', cost: 100, name: 'BARRAGE' },
-    ],
-  },
-  {
-    id: 1,
-    code: 'bastion',
-    name: 'BASTION',
-    color: '#ffb703',
-    abilities: [
-      { key: 'Q', cost: 30, name: 'AEGIS' },
-      { key: 'W', cost: 60, name: 'SEISMIC' },
-      { key: 'E', cost: 100, name: 'REFLECT' },
-    ],
-  },
-  {
-    id: 2,
-    code: 'lyra',
-    name: 'LYRA',
-    color: '#b54cff',
-    abilities: [
-      { key: 'Q', cost: 30, name: 'BLINK' },
-      { key: 'W', cost: 60, name: 'MINES' },
-      { key: 'E', cost: 100, name: 'NOVA' },
-    ],
-  },
-];
-
-export const TRACKS = [
-  { id: 0, name: 'CYBER FUNK', bpm: 120 },
-  { id: 1, name: 'BLOOD DRIVE', bpm: 130 },
-  { id: 2, name: 'NEURO BOSS', bpm: 176 },
+  { id: 0, code: 'vex' },
+  { id: 1, code: 'bastion' },
+  { id: 2, code: 'lyra' },
 ];
 
 export class BloodWasmEngine {

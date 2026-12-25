@@ -1,0 +1,301 @@
+namespace beatblood_wasm
+
+// =========================================================================
+// Pure Blood UI Surface (`ui.web.Surface<beatblood_ui.Msg>`) Wasm Exports
+// =========================================================================
+
+struct UiSurfaceBox {
+    model: beatblood_ui.UiModel,
+    surface: ui.web.Surface<beatblood_ui.Msg>,
+}
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    std.hot.box_new<UiSurfaceBox>(UiSurfaceBox {
+        model: beatblood_ui.UiModel.new(),
+        surface: ui.web.Surface.open<beatblood_ui.Msg>(width, height, reduced),
+    })
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool {
+    std.hot.try_box_drop<UiSurfaceBox>(handle)
+}
+
+@export("step_surface")
+pub fn step_surface(
+    handle: u64,
+    now_ns: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    mut header: [u32],
+) -> u32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return 0u32 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, beatblood_ui.draw, beatblood_ui.on)
+    ui.web.write_header(h, mut header)
+}
+
+@export("edit_surface")
+pub fn edit_surface(
+    handle: u64,
+    id: u64,
+    time_ns: u64,
+    basis: u64,
+    command: u32,
+    anchor: u32,
+    caret: u32,
+    data: [u8],
+) -> bool {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return false }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    s.surface.edit_with(
+        mut s.model,
+        id,
+        time_ns,
+        basis,
+        command,
+        anchor,
+        caret,
+        data,
+        beatblood_ui.draw,
+        beatblood_ui.on,
+    )
+}
+
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return 0u32 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_text(mut out[0u64..len])
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return 0u32 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_quads(mut out[0u64..len])
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return 0u32 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_tris(mut out[0u64..len])
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return 0u32 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_icons(mut out[0u64..len])
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return 0u32 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_runs(mut out[0u64..len])
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return 0u32 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_glyphs(mut out[0u64..len])
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return 0u32 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_strokes(mut out[0u64..len])
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return 0u32 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_images(mut out[0u64..len])
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return 0u32 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_clips(mut out[0u64..len])
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return 0u32 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_controls(mut out[0u64..len])
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return 0u32 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_names(mut out[0u64..len])
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return 0u32 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_surfaces(mut out[0u64..len])
+}
+
+// =========================================================================
+// Blood UI <-> Match / Host Bridge Exports
+// =========================================================================
+
+@export("bb_ui_set_ready")
+pub fn bb_ui_set_ready(handle: u64, ready: u32) {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    s.model.ready = ready != 0u32
+    s.surface.win.invalidate()
+}
+
+@export("bb_ui_sync_match")
+pub fn bb_ui_sync_match(handle: u64, in_state: [u8], dt_sec: f32) -> i32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return -1 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let st_opt = try { Option.Some(unpack_state(in_state)?) } catch {
+        bind.TooLarge { .. } => Option<beatblood_core.MatchState>.None,
+        std.Malformed { .. } => Option<beatblood_core.MatchState>.None,
+    }
+    let .Some(st) = move st_opt else { return -2 }
+    s.model.sync_from_match(st)
+    if dt_sec > 0.0f32 {
+        s.model.advance_timers(dt_sec)
+    }
+    s.surface.win.invalidate()
+    1
+}
+
+@export("bb_ui_sync_online")
+pub fn bb_ui_sync_online(handle: u64, in_json: [u8], ev_skip: u32, dt_sec: f32) -> i32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return -1 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let ok = try {
+        s.model.sync_from_online_json(in_json, ev_skip.to_u64())?
+        true
+    } catch {
+        std.Malformed { .. } => false,
+    }
+    if !ok { return -2 }
+    if dt_sec > 0.0f32 {
+        s.model.advance_timers(dt_sec)
+    }
+    s.surface.win.invalidate()
+    1
+}
+
+@export("bb_ui_tick_timers")
+pub fn bb_ui_tick_timers(handle: u64, dt_sec: f32) {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    if dt_sec > 0.0f32 {
+        s.model.advance_timers(dt_sec)
+    }
+    if s.model.screen is beatblood_ui.Screen.Match {
+        s.surface.win.invalidate()
+    }
+}
+
+@export("bb_ui_enter_arena")
+pub fn bb_ui_enter_arena(handle: u64, local_slot: u32, track_id: u32) {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    if track_id <= 2u32 {
+        s.model.track_id = track_id.to_u8()
+    }
+    s.model.enter_arena(local_slot.to_u8())
+    s.surface.win.invalidate()
+}
+
+@export("bb_ui_set_online_status")
+pub fn bb_ui_set_online_status(handle: u64, status_utf8: [u8]) {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let txt = try { std.text.from_utf8_slice(status_utf8)? } catch { std.Malformed => "" }
+    s.model.online_status = move txt
+    s.surface.win.invalidate()
+}
+
+@export("bb_ui_show_banner")
+pub fn bb_ui_show_banner(handle: u64, text_utf8: [u8], kind: u32, secs: f32) {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let txt = try { std.text.from_utf8_slice(text_utf8)? } catch { std.Malformed => "" }
+    s.model.show_banner(txt, kind.to_u8(), secs)
+    s.surface.win.invalidate()
+}
+
+@export("bb_ui_get_state")
+pub fn bb_ui_get_state(handle: u64, mut out: [u32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return 0u32 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    if out.len < 10u64 { return 0u32 }
+    out[0u64] = match s.model.screen {
+        beatblood_ui.Screen.Lobby => 0u32,
+        beatblood_ui.Screen.Match => 1u32,
+        beatblood_ui.Screen.MatchOver => 2u32,
+    }
+    out[1u64] = s.model.mode.to_u32()
+    out[2u64] = s.model.p1_char.to_u32()
+    out[3u64] = s.model.p2_char.to_u32()
+    out[4u64] = s.model.result_char.to_u32()
+    out[5u64] = s.model.track_id.to_u32()
+    out[6u64] = s.model.cpu_diff.to_u32()
+    out[7u64] = if s.model.muted { 1u32 } else { 0u32 }
+    out[8u64] = s.model.local_slot.to_u32()
+    out[9u64] = (s.model.outcome.to_i32() + 1i32).to_u32() // 0=loss, 1=none, 2=win
+    10u32
+}
+
+@export("bb_ui_get_room_code")
+pub fn bb_ui_get_room_code(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return 0u32 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let code = s.model.room_code_input
+    let n = code.len()
+    let limit = if n < out.len { n } else { out.len }
+    for i in 0u64..limit {
+        out[i] = code.byte(i)
+    }
+    limit.to_u32()
+}
+
+@export("bb_ui_drain_cmds")
+pub fn bb_ui_drain_cmds(handle: u64, mut out: [u32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<UiSurfaceBox>(handle) else { return 0u32 }
+    defer { std.hot.box_put<UiSurfaceBox>(handle, move s) }
+    let max_cmds = out.len / 3u64
+    let count = if s.model.cmds.len() < max_cmds { s.model.cmds.len() } else { max_cmds }
+    for i in 0u64..count {
+        let c = s.model.cmds[i]
+        out[i * 3u64] = c.kind
+        out[i * 3u64 + 1u64] = c.arg0
+        out[i * 3u64 + 2u64] = c.arg1
+    }
+    s.model.cmds.clear()
+    count.to_u32()
+}

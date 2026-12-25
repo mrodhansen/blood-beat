@@ -1,0 +1,542 @@
+namespace beatblood_ui
+
+priv fn draw_mode_btn(mut v: ui.View<Msg>, key: str, label: str, active: bool, is_online: bool, s: f32) {
+    let bg = if active { col_white() } else { col_panel_solid() }
+    let hbg = if active { col_white() } else { col_panel_hover() }
+    let border = if active { col_white() } else { col_border() }
+    let ink = if active { col_dark_ink() } else { col_muted() }
+    let st = v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(hbg),
+        border: .Some(border),
+        hover_border: .Some(col_white()),
+        border_w: 1.5f32,
+        radius: 3.0f32 * s,
+        pad: ui.Insets.xy(20.0f32 * s, 0.0f32),
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(ink),
+        font: font_barlow(17.0f32 * s, .Center),
+    })
+    let icon_sz = 20.0f32 * s
+    v.row(key, ui.Box {
+        w: .Hug,
+        h: .Fixed { pt: 46.0f32 * s },
+        gap: 9.0f32 * s,
+        align: .Center,
+        justify: .Center,
+        style: st,
+    }) { mut v =>
+        v.on_click(Msg.SetMode { mode: if is_online { 1u8 } else { 0u8 } })
+        v.canvas("ic", ui.Size { w: icon_sz, h: icon_sz }) { mut c, _ =>
+            if is_online { draw_icon_globe(mut c, icon_sz, ink) }
+            else { draw_icon_pad(mut c, icon_sz, ink) }
+        }
+        v.text("lbl", label, txt_st)
+    }
+}
+
+priv fn draw_icon_square_btn(
+    mut v: ui.View<Msg>,
+    key: str,
+    s: f32,
+    active: bool,
+    kind: u8, // 0=keys, 1=sound, 2=quiet, 3=close
+    move msg: Msg,
+) {
+    let border = if active { col_yellow() } else { col_border() }
+    let ink = if active { col_yellow() } else { col_white() }
+    let hborder = if kind == 3u8 { col_crimson() } else { col_yellow() }
+    let st = v.style(ui.Style {
+        bg: .Some(col_panel_solid()),
+        hover_bg: .Some(col_panel_hover()),
+        border: .Some(border),
+        hover_border: .Some(hborder),
+        border_w: 1.5f32,
+        radius: 3.0f32 * s,
+    })
+    let sz = 46.0f32 * s
+    let isz = 22.0f32 * s
+    v.row(key, ui.Box {
+        w: .Fixed { pt: sz },
+        h: .Fixed { pt: sz },
+        align: .Center,
+        justify: .Center,
+        style: st,
+    }) { mut v =>
+        v.on_click(move msg)
+        v.canvas("ic", ui.Size { w: isz, h: isz }) { mut c, _ =>
+            if kind == 0u8 { draw_icon_keys(mut c, isz, ink) }
+            else if kind == 1u8 { draw_icon_sound(mut c, isz, false, ink) }
+            else if kind == 2u8 { draw_icon_sound(mut c, isz, true, ink) }
+            else { draw_icon_close(mut c, isz, ink) }
+        }
+    }
+}
+
+priv fn draw_nameplate(mut v: ui.View<Msg>, key: str, slot: u8, char_id: u8, s: f32) {
+    let accent = if slot == 0u8 { col_cyan() } else { col_crimson() }
+    let tag_txt = if slot == 0u8 { "P1" } else { "CPU" }
+    let align_col = if slot == 0u8 { ui.Align.Start } else { ui.Align.End }
+
+    let tag_box_st = v.style(ui.Style {
+        bg: .Some(accent),
+        radius: 2.0f32 * s,
+        pad: ui.Insets.xy(14.0f32 * s, 5.0f32 * s),
+    })
+    let tag_txt_st = v.style(ui.Style {
+        color: .Some(col_dark_ink()),
+        font: font_barlow(22.0f32 * s, .Center),
+    })
+    let name_st = v.style(ui.Style {
+        color: .Some(col_white()),
+        font: font_anton(76.0f32 * s, if slot == 0u8 { .Left } else { .Right }),
+    })
+    let moves_bg = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(7u8, 5u8, 27u8, 0.90)),
+        border: .Some(accent),
+        border_w: 1.5f32,
+        radius: 2.0f32 * s,
+        pad: ui.Insets.xy(16.0f32 * s, 8.0f32 * s),
+    })
+    let key_st = v.style(ui.Style {
+        color: .Some(accent),
+        font: font_barlow(15.0f32 * s, .Center),
+    })
+    let mv_st = v.style(ui.Style {
+        color: .Some(col_white()),
+        font: font_barlow(14.0f32 * s, .Left),
+    })
+
+    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 10.0f32 * s, align: align_col }) { mut v =>
+        v.row("head", ui.Box { w: .Hug, h: .Hug, gap: 14.0f32 * s, align: .End }) { mut v =>
+            if slot == 0u8 {
+                v.row("tag_box", ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: tag_box_st }) { mut v =>
+                    v.text("tag", tag_txt, tag_txt_st)
+                }
+                v.text("name", char_name(char_id), name_st)
+            } else {
+                v.text("name", char_name(char_id), name_st)
+                v.row("tag_box", ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: tag_box_st }) { mut v =>
+                    v.text("tag", tag_txt, tag_txt_st)
+                }
+            }
+        }
+        v.row("moves", ui.Box { w: .Hug, h: .Hug, gap: 20.0f32 * s, align: .Center, style: moves_bg }) { mut v =>
+            let keys = ["Q", "W", "E"]
+            for i in 0u64..3u64 {
+                v.row_ix(i, ui.Box { w: .Hug, h: .Hug, gap: 8.0f32 * s, align: .Center }) { mut v =>
+                    v.text_box("k", keys[i], .Fixed { pt: 18.0f32 * s }, .Hug, key_st)
+                    v.text("m", char_ability_short(char_id, i.to_u8()), mv_st)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_char_picker(mut v: ui.View<Msg>, key: str, slot: u8, selected: u8, s: f32) {
+    let accent = if slot == 0u8 { col_cyan() } else { col_crimson() }
+    let card_w = 114.0f32 * s
+    let card_h = 84.0f32 * s
+    let pad = 3.0f32 * s
+
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 10.0f32 * s, align: .End }) { mut v =>
+        for i in 0u64..3u64 {
+            let cid = i.to_u8()
+            let is_sel = cid == selected
+            let frame_bg = if is_sel { accent } else { ui.Color.srgb(85u8, 84u8, 107u8, 0.95) }
+            let frame_st = v.style(ui.Style {
+                bg: .Some(frame_bg),
+                hover_bg: .Some(col_white()),
+                radius: 3.0f32 * s,
+                pad: ui.Insets.all(pad),
+                shadow_blur: if is_sel { 18.0f32 * s } else { 0.0f32 },
+                shadow_alpha: if is_sel { 0.45f32 } else { 0.0f32 },
+            })
+            let img_st = v.style(ui.Style {
+                bg: .Some(ui.Color.srgb(20u8, 18u8, 38u8, 1.0)),
+                opacity: if is_sel { 1.0f32 } else { 0.62f32 },
+                hover_opacity: .Some(1.0f32),
+                inherit_hover: true,
+                clip_children: true,
+            })
+            let msg = if slot == 0u8 { Msg.SetP1Char { char_id: cid } } else { Msg.SetP2Char { char_id: cid } }
+            v.stack_ix(i, ui.Box {
+                w: .Fixed { pt: card_w },
+                h: .Fixed { pt: card_h },
+                style: frame_st,
+            }) { mut v =>
+                v.on_click(move msg)
+                v.image_styled("face", ui.Size { w: card_w - pad * 2.0f32, h: card_h - pad * 2.0f32 }, portrait_image(cid), img_st)
+                if is_sel {
+                    let tri_sz = 20.0f32 * s
+                    v.col("corner_wrap", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v =>
+                        v.canvas("corner", ui.Size { w: tri_sz, h: tri_sz }) { mut c, _ =>
+                            c.tri_solid(
+                                ui.canvas.Pt.new(tri_sz, 0.0f32),
+                                ui.canvas.Pt.new(tri_sz, tri_sz),
+                                ui.canvas.Pt.new(0.0f32, tri_sz),
+                                accent,
+                                0u32,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_diff_picker(mut v: ui.View<Msg>, selected: u8, s: f32) {
+    v.row("diff_picker", ui.Box { w: .Hug, h: .Hug, gap: 6.0f32 * s, align: .Center }) { mut v =>
+        for i in 0u64..3u64 {
+            let d = i.to_u8()
+            let active = d == selected
+            let bg = if active { col_yellow() } else { ui.Color.srgb(17u8, 15u8, 37u8, 0.92) }
+            let hbg = if active { col_yellow_hi() } else { col_panel_hover() }
+            let border = if active { col_yellow() } else { col_border() }
+            let ink = if active { col_dark_ink() } else { col_muted() }
+            let bw = if d == 1u8 { 114.0f32 * s } else { 102.0f32 * s }
+            let st = v.style(ui.Style {
+                bg: .Some(bg),
+                hover_bg: .Some(hbg),
+                border: .Some(border),
+                hover_border: .Some(col_white()),
+                border_w: 1.5f32,
+                radius: 3.0f32 * s,
+            })
+            let txt_st = v.style(ui.Style {
+                color: .Some(ink),
+                font: font_barlow(15.0f32 * s, .Center),
+            })
+            v.row_ix(i, ui.Box {
+                w: .Fixed { pt: bw },
+                h: .Fixed { pt: 44.0f32 * s },
+                gap: 8.0f32 * s,
+                align: .Center,
+                justify: .Center,
+                style: st,
+            }) { mut v =>
+                v.on_click(Msg.SetCpuDiff { diff: d })
+                let iw = 18.0f32 * s
+                let ih = 15.0f32 * s
+                v.canvas("bars", ui.Size { w: iw, h: ih }) { mut c, _ =>
+                    draw_diff_bars(mut c, iw, ih, d, ink)
+                }
+                v.text("lbl", diff_name(d), txt_st)
+            }
+        }
+    }
+}
+
+priv fn draw_track_picker(mut v: ui.View<Msg>, selected: u8, s: f32) {
+    v.row("track_picker", ui.Box { w: .Hug, h: .Hug, gap: 12.0f32 * s, align: .Center }) { mut v =>
+        for i in 0u64..3u64 {
+            let tid = i.to_u8()
+            let active = tid == selected
+            let bg = if active { ui.Color.srgb(40u8, 32u8, 42u8, 0.96) } else { col_panel_solid() }
+            let border = if active { col_yellow() } else { ui.Color.srgb(55u8, 51u8, 69u8, 1.0) }
+            let wave_col = if active { col_yellow() } else { col_subtle() }
+            let bpm_col = if active { col_yellow() } else { col_muted() }
+            let st = v.style(ui.Style {
+                bg: .Some(bg),
+                hover_bg: .Some(col_panel_hover()),
+                border: .Some(border),
+                hover_border: .Some(col_white()),
+                border_w: 1.5f32,
+                radius: 3.0f32 * s,
+                pad: ui.Insets.xy(16.0f32 * s, 0.0f32),
+            })
+            let title_st = v.style(ui.Style {
+                color: .Some(col_white()),
+                font: font_italic(19.0f32 * s, .Left),
+            })
+            let bpm_st = v.style(ui.Style {
+                color: .Some(bpm_col),
+                font: font_barlow(13.0f32 * s, .Left),
+            })
+            let wsz = 40.0f32 * s
+            v.row_ix(i, ui.Box {
+                w: .Fixed { pt: 276.0f32 * s },
+                h: .Fixed { pt: 70.0f32 * s },
+                gap: 16.0f32 * s,
+                align: .Center,
+                style: st,
+            }) { mut v =>
+                v.on_click(Msg.SetTrack { track_id: tid })
+                v.canvas("wave", ui.Size { w: wsz, h: wsz }) { mut c, _ =>
+                    draw_waveform(mut c, wsz, tid, wave_col)
+                }
+                v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 4.0f32 * s }) { mut v =>
+                    v.text("name", track_name(tid), title_st)
+                    v.text("bpm", track_bpm_label(tid), bpm_st)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_play_button(mut v: ui.View<Msg>, ready: bool, s: f32) {
+    let bw = 286.0f32 * s
+    let bh = 74.0f32 * s
+    let stripes_w = 34.0f32 * s
+    let btn_st = v.style(ui.Style {
+        bg: .Some(col_yellow()),
+        hover_bg: .Some(col_yellow_hi()),
+        pressed_bg: .Some(col_white()),
+        border: .Some(col_crimson()),
+        border_w: 2.0f32,
+        radius: 3.0f32 * s,
+        opacity: if ready { 1.0f32 } else { 0.4f32 },
+        shadow_blur: 14.0f32 * s,
+        shadow_dy: 5.0f32 * s,
+        shadow_alpha: 0.6f32,
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(col_dark_ink()),
+        font: font_barlow(44.0f32 * s, .Center),
+    })
+    let isz = 34.0f32 * s
+    v.row("play_wrap", ui.Box { w: .Hug, h: .Hug, gap: 8.0f32 * s, align: .Center }) { mut v =>
+        v.canvas("stripes", ui.Size { w: stripes_w, h: bh }) { mut c, _ =>
+            let ycol = col_yellow()
+            for k in 0u64..3u64 {
+                let x = k.to_f32() * 11.0f32 * s
+                fill_quad(
+                    mut c,
+                    ui.canvas.Pt.new(x + 6.0f32 * s, 0.0f32),
+                    ui.canvas.Pt.new(x + 11.0f32 * s, 0.0f32),
+                    ui.canvas.Pt.new(x + 5.0f32 * s, bh),
+                    ui.canvas.Pt.new(x, bh),
+                    ycol,
+                )
+            }
+        }
+        v.row("play_btn", ui.Box {
+            w: .Fixed { pt: bw },
+            h: .Fixed { pt: bh },
+            gap: 14.0f32 * s,
+            align: .Center,
+            justify: .Center,
+            style: btn_st,
+        }) { mut v =>
+            if ready {
+                v.on_click(Msg.StartLocal)
+            }
+            v.canvas("play_ic", ui.Size { w: isz, h: isz }) { mut c, _ =>
+                draw_icon_play(mut c, isz, col_dark_ink())
+            }
+            v.text("play_txt", "PLAY", lbl_st)
+        }
+    }
+}
+
+priv fn draw_online_panel(m: UiModel, mut v: ui.View<Msg>, s: f32) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(9u8, 8u8, 30u8, 0.95)),
+        border: .Some(col_crimson()),
+        border_w: 2.0f32,
+        radius: 4.0f32 * s,
+        pad: ui.Insets.all(28.0f32 * s),
+        shadow_blur: 24.0f32 * s,
+        shadow_alpha: 0.55f32,
+    })
+    let create_st = v.style(ui.Style {
+        bg: .Some(col_yellow()),
+        hover_bg: .Some(col_white()),
+        color: .Some(col_dark_ink()),
+        radius: 3.0f32 * s,
+        font: font_barlow(22.0f32 * s, .Center),
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.12)),
+        border: .Some(col_cyan()),
+        border_w: 1.5f32,
+        color: .Some(col_white()),
+        radius: 3.0f32 * s,
+        pad: ui.Insets.xy(12.0f32 * s, 0.0f32),
+        font: font_barlow(22.0f32 * s, .Center),
+    })
+    let join_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(54u8, 41u8, 81u8, 1.0)),
+        hover_bg: .Some(ui.Color.srgb(96u8, 76u8, 134u8, 1.0)),
+        color: .Some(col_white()),
+        radius: 3.0f32 * s,
+        font: font_barlow(20.0f32 * s, .Center),
+    })
+    let status_st = v.style(ui.Style {
+        color: .Some(col_yellow()),
+        font: font_barlow(22.0f32 * s, .Center),
+    })
+    let hint_st = v.style(ui.Style {
+        color: .Some(col_subtle()),
+        font: font_barlow(12.0f32 * s, .Left),
+    })
+
+    v.col("online_panel", ui.Box {
+        w: .Fixed { pt: 400.0f32 * s },
+        h: .Hug,
+        gap: 16.0f32 * s,
+        style: panel_st,
+    }) { mut v =>
+        v.button_box("create_room", "CREATE ROOM", .Fill, .Fixed { pt: 56.0f32 * s }, create_st, Msg.CreateRoom)
+        v.text("code_lbl", "ROOM CODE (4 CHARS)", hint_st)
+        v.row("join_row", ui.Box { w: .Fill, h: .Hug, gap: 12.0f32 * s, align: .Center }) { mut v =>
+            v.field(
+                "room_code",
+                "Room code",
+                m.room_code_input,
+                ui.FieldSpec {
+                    w: .Fixed { pt: 170.0f32 * s },
+                    h: .Fixed { pt: 48.0f32 * s },
+                    style: field_st,
+                },
+                { move val => Msg.RoomCodeInput { value: move val } },
+            )
+            v.button_box("join_room", "JOIN", .Fill, .Fixed { pt: 48.0f32 * s }, join_st, Msg.JoinRoom)
+        }
+        if !m.online_status.is_empty() {
+            v.text_box("online_status", m.online_status, .Fill, .Hug, status_st)
+        }
+    }
+}
+
+priv fn draw_controls_panel(mut v: ui.View<Msg>, s: f32) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(9u8, 6u8, 28u8, 0.97)),
+        border: .Some(col_yellow()),
+        border_w: 2.0f32,
+        radius: 4.0f32 * s,
+        pad: ui.Insets.all(22.0f32 * s),
+        shadow_blur: 24.0f32 * s,
+        shadow_alpha: 0.65f32,
+    })
+    let key_st = v.style(ui.Style {
+        color: .Some(col_yellow()),
+        font: font_italic(16.0f32 * s, .Left),
+    })
+    let desc_st = v.style(ui.Style {
+        color: .Some(col_white()),
+        font: font_italic(16.0f32 * s, .Left),
+    })
+    let rows_k = ["← ↓ ↑ →", "A", "S", "Q W E", "ESC"]
+    let rows_d = ["MOVE / HIT NOTES", "FIRE", "SHIELD", "SOLO", "CANCEL SOLO"]
+    v.col("controls_panel", ui.Box { w: .Fixed { pt: 310.0f32 * s }, h: .Hug, gap: 10.0f32 * s, style: panel_st }) { mut v =>
+        for i in 0u64..5u64 {
+            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 16.0f32 * s, align: .Center }) { mut v =>
+                v.text_box("k", rows_k[i], .Fixed { pt: 92.0f32 * s }, .Hug, key_st)
+                v.text("d", rows_d[i], desc_st)
+            }
+        }
+    }
+}
+
+pub fn draw_lobby(m: UiModel, mut v: ui.View<Msg>, vw: f32, vh: f32) {
+    let s = ui_scale(vw, vh)
+    let online = m.mode == 1u8
+    let pad_x = 54.0f32 * s
+    let pad_top = 28.0f32 * s
+    let pad_bot = 26.0f32 * s
+
+    v.stack("lobby_root", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh } }) { mut v =>
+        // Layer 0: Top and bottom studio vignette scrims over the 3D Blood faceoff characters
+        v.col("scrims", ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween }) { mut v =>
+            let top_scrim = v.style(ui.Style {
+                gradient: .Some(ui.Gradient {
+                    from: ui.Color.srgb(4u8, 3u8, 19u8, 0.72),
+                    to: ui.Color.srgb(4u8, 3u8, 19u8, 0.0),
+                    vertical: true,
+                }),
+            })
+            let bot_scrim = v.style(ui.Style {
+                gradient: .Some(ui.Gradient {
+                    from: ui.Color.srgb(6u8, 5u8, 27u8, 0.0),
+                    to: ui.Color.srgb(5u8, 4u8, 18u8, 0.94),
+                    vertical: true,
+                }),
+            })
+            v.rect("top_scrim", ui.Box { w: .Fill, h: .Fixed { pt: vh * 0.22f32 }, style: top_scrim })
+            v.rect("bot_scrim", ui.Box { w: .Fill, h: .Fixed { pt: vh * 0.48f32 }, style: bot_scrim })
+        }
+
+        // Layer 1: Main structured Lobby chrome
+        v.col("lobby_main", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            justify: .SpaceBetween,
+            pad: ui.Insets { left: pad_x, top: pad_top, right: pad_x, bottom: pad_bot },
+        }) { mut v =>
+            // Header: Mode Switcher | Logo | Controls & Sound
+            v.row("header", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.row("mode_group", ui.Box { w: .Hug, h: .Hug, gap: 6.0f32 * s, align: .Center }) { mut v =>
+                    draw_mode_btn(mut v, "mode_cpu", "VS CPU", !online, false, s)
+                    draw_mode_btn(mut v, "mode_online", "ONLINE", online, true, s)
+                }
+                v.image("logo", ui.Size { w: 420.0f32 * s, h: 112.0f32 * s }, img_slot(IMG_LOGO))
+                v.row("util_group", ui.Box { w: .Hug, h: .Hug, gap: 8.0f32 * s, align: .Center }) { mut v =>
+                    draw_icon_square_btn(mut v, "controls_btn", s, m.controls_open, 0u8, Msg.ToggleControls)
+                    draw_icon_square_btn(mut v, "mute_btn", s, false, if m.muted { 2u8 } else { 1u8 }, Msg.ToggleMute)
+                }
+            }
+
+            // Middle arena showcase area: VS emblem (local) OR Online Room Panel (online)
+            v.row("mid_row", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                align: .Center,
+                justify: if online { .End } else { .Center },
+                pad: ui.Insets { left: 0.0f32, top: 0.0f32, right: if online { 40.0f32 * s } else { 0.0f32 }, bottom: 0.0f32 },
+            }) { mut v =>
+                if online {
+                    draw_online_panel(m, mut v, s)
+                } else {
+                    let vw_em = 224.0f32 * s
+                    let vh_em = 160.0f32 * s
+                    v.canvas("vs_emblem", ui.Size { w: vw_em, h: vh_em }) { mut c, _ =>
+                        draw_vs_emblem(mut c, vw_em, vh_em)
+                    }
+                }
+            }
+
+            // Lower controls block: Nameplates -> Portrait Pickers + Diff -> Divider -> Tracks + Play
+            v.col("lower", ui.Box { w: .Fill, h: .Hug, gap: 16.0f32 * s }) { mut v =>
+                v.row("nameplates", ui.Box { w: .Fill, h: .Hug, align: .End, justify: .SpaceBetween }) { mut v =>
+                    draw_nameplate(mut v, "p1_plate", 0u8, m.p1_char, s)
+                    if !online {
+                        draw_nameplate(mut v, "p2_plate", 1u8, m.p2_char, s)
+                    }
+                }
+                v.row("pickers_row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    draw_char_picker(mut v, "p1_picker", 0u8, m.p1_char, s)
+                    if !online {
+                        draw_diff_picker(mut v, m.cpu_diff, s)
+                        draw_char_picker(mut v, "p2_picker", 1u8, m.p2_char, s)
+                    }
+                }
+                let div_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.srgb(176u8, 179u8, 218u8, 0.34)),
+                })
+                v.rect("divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.5f32 }, style: div_st })
+                v.row("footer", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    draw_track_picker(mut v, m.track_id, s)
+                    if !online {
+                        draw_play_button(mut v, m.ready, s)
+                    }
+                }
+            }
+        }
+
+        // Layer 2: Floating Controls Panel (top-right when toggled)
+        if m.controls_open {
+            v.col("controls_layer", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                align: .End,
+                justify: .Start,
+                pad: ui.Insets { left: 0.0f32, top: 88.0f32 * s, right: pad_x, bottom: 0.0f32 },
+            }) { mut v =>
+                draw_controls_panel(mut v, s)
+            }
+        }
+    }
+}

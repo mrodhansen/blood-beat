@@ -2,9 +2,12 @@ Package {
     name: "beatblood_wasm"
     deps: [
         Dep { name: "beatblood_core", source: .Path { path: "../core" } },
-        Dep { name: "beatblood_render3d", source: .Path { path: "../render3d" } }
+        Dep { name: "beatblood_render3d", source: .Path { path: "../render3d" } },
+        Dep { name: "beatblood_ui", source: .Path { path: "../ui" } },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.web", source: .Blood }
     ]
     ffi: Ffi {
-        symbols: ["bb_*"]
+        symbols: ["bb_*", "open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*"]
     }
 }

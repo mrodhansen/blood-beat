@@ -1,0 +1,161 @@
+namespace beatblood_ui
+
+priv fn jf64(v: view std.json.Value, key: str, fb: f64) -> f64 {
+    if v.get_view(key) is .Some(x) {
+        if x.as_f64() is .Some(f) { f } else { fb }
+    } else { fb }
+}
+
+priv fn ji64(v: view std.json.Value, key: str, fb: i64) -> i64 {
+    if v.get_view(key) is .Some(x) {
+        if x.as_i64() is .Some(n) { n } else { fb }
+    } else { fb }
+}
+
+priv fn jbool(v: view std.json.Value, key: str, fb: bool) -> bool {
+    if v.get_view(key) is .Some(x) {
+        if x.as_bool() is .Some(b) { b } else { fb }
+    } else { fb }
+}
+
+priv fn char_from_code(s: str) -> u8 {
+    if s == "bastion" { 1u8 } else if s == "lyra" { 2u8 } else { 0u8 }
+}
+
+priv fn grade_from_code(s: str) -> u8 {
+    if s == "perfect" { 1u8 }
+    else if s == "great" { 2u8 }
+    else if s == "good" { 3u8 }
+    else if s == "miss" { 4u8 }
+    else { 0u8 }
+}
+
+priv fn note_status_from_code(s: str) -> u8 {
+    if s == "pending" { 0u8 }
+    else if s == "missed" { 2u8 }
+    else { 1u8 }
+}
+
+priv fn event_kind_from_code(s: str) -> u8 {
+    if s == "countdown" { beatblood_core.EV_COUNTDOWN }
+    else if s == "fnf_hit" { beatblood_core.EV_FNF_HIT }
+    else if s == "fnf_miss" { beatblood_core.EV_FNF_MISS }
+    else if s == "ability_fire" { beatblood_core.EV_ABILITY_FIRE }
+    else if s == "round_win" { beatblood_core.EV_ROUND_WIN }
+    else { 0u8 }
+}
+
+/// Syncs `UiModel` directly from an online server JSON state payload inside Blood.
+pub fn UiModel.sync_from_online_json(mut m: UiModel, raw: [u8], ev_skip: u64) fails { std.Malformed } {
+    let root = try { std.json.Value.parse_bytes(raw)? } catch {
+        std.json.Bad { .. } => fail std.Malformed { at: 0 },
+    }
+    m.win_score = ji64(root, "winScore", beatblood_core.WIN_SCORE)
+    m.bpm = jf64(root, "bpm", 130.0)
+    m.song_time_ms = jf64(root, "songTimeMs", 0.0)
+    m.beat_phase = clamp_f32(jf64(root, "beatPhase", 0.0).to_f32(), 0.0f32, 1.0f32)
+
+    let phase_over = false
+    if root.get_view("phase") is .Some(pv) {
+        if pv.as_str() is .Some(ps) {
+            phase_over = ps == "match_over"
+        }
+    }
+    let winner = ji64(root, "winner", -1)
+
+    if root.get_view("players") is .Some(pa) {
+        let count = pa.len()
+        let limit = if count < 2u64 { count } else { 2u64 }
+        for i in 0u64..limit {
+            if pa.at_view(i) is .Some(p) {
+                let cid: u8 = 0u8
+                if p.get_view("character") is .Some(cv) {
+                    if cv.as_str() is .Some(cs) { cid = char_from_code(cs) }
+                }
+                let lgrade: u8 = 0u8
+                if p.get_view("lastGrade") is .Some(gv) {
+                    if gv.as_str() is .Some(gs) { lgrade = grade_from_code(gs) }
+                }
+                let fnf_active = false
+                let fnf_slot: u8 = 0u8
+                let fnf_hits: i64 = 0
+                let notes = Vec.new<HudFnfNote>()
+                if p.get_view("fnf") is .Some(fv) {
+                    fnf_active = jbool(fv, "active", false)
+                    fnf_slot = ji64(fv, "abilitySlot", 0).to_u8()
+                    fnf_hits = ji64(fv, "hits", 0)
+                    if fv.get_view("notes") is .Some(na) {
+                        for j in 0u64..na.len() {
+                            if na.at_view(j) is .Some(nv) {
+                                let st_u8: u8 = 0u8
+                                if nv.get_view("status") is .Some(sv) {
+                                    if sv.as_str() is .Some(ss) { st_u8 = note_status_from_code(ss) }
+                                }
+                                notes.push(HudFnfNote {
+                                    lane: ji64(nv, "lane", 0).to_u8(),
+                                    target_ms: jf64(nv, "targetMs", 0.0),
+                                    status: st_u8,
+                                })
+                            }
+                        }
+                    }
+                }
+                m.players[i] = HudPlayer {
+                    id: i.to_u8(),
+                    char_id: cid,
+                    hp: ji64(p, "hp", 100),
+                    max_hp: ji64(p, "maxHp", 100),
+                    score: ji64(p, "score", 0),
+                    hype: ji64(p, "hype", 0),
+                    combo: ji64(p, "combo", 0),
+                    combo_score: ji64(p, "comboScore", 0),
+                    combo_mult_pct: ji64(p, "comboMultPct", 100),
+                    shot_cd: ji64(p, "shotCdBeats", 0),
+                    barrier_cd: ji64(p, "barrierCdBeats", 0),
+                    last_grade: lgrade,
+                    grade_timer_ms: jf64(p, "gradeTimerMs", 0.0),
+                    fnf_active: fnf_active,
+                    fnf_slot: fnf_slot,
+                    fnf_hits: fnf_hits,
+                    fnf_notes: move notes,
+                }
+            }
+        }
+    }
+
+    if root.get_view("events") is .Some(ea) {
+        let n = ea.len()
+        let start = if ev_skip < n { ev_skip } else { n }
+        for i in start..n {
+            if ea.at_view(i) is .Some(ev) {
+                let k: u8 = 0u8
+                if ev.get_view("kind") is .Some(kv) {
+                    if kv.as_str() is .Some(ks) { k = event_kind_from_code(ks) }
+                }
+                if k != 0u8 {
+                    let actor = ji64(ev, "actor", 0).to_u8()
+                    let x = ji64(ev, "x", 0)
+                    let val = ji64(ev, "value", 0)
+                    let extra = ji64(ev, "extra", 0)
+                    m.handle_event(k, actor, x, val, extra)
+                }
+            }
+        }
+    }
+
+    if phase_over {
+        if m.outcome == 0i8 {
+            let loc = m.local_slot.to_u64()
+            let opp = 1u64 - loc
+            let win = winner == m.local_slot.to_i64()
+            m.outcome = if win { 1i8 } else { -1i8 }
+            m.result_char = m.players[loc].char_id
+            m.result_my_score = m.players[loc].score
+            m.result_opp_score = m.players[opp].score
+            m.result_combo_score = m.players[loc].combo_score
+            m.screen = Screen.MatchOver
+        }
+    } else if m.outcome != 0i8 {
+        m.enter_arena(m.local_slot)
+    }
+}

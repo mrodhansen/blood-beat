@@ -1,7 +1,7 @@
 # Multi-stage build for the standalone Blood multiplayer WebSocket + HTTP server.
 FROM ubuntu:24.04 AS builder
 
-ARG BLOOD_VERSION=0.0.19
+ARG BLOOD_VERSION=0.0.23
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl clang lld libc6-dev \
@@ -15,9 +15,10 @@ ENV PATH="/opt/blood:${PATH}"
 ENV CC="clang"
 
 WORKDIR /src
-COPY workspace.blood ./
+COPY workspace.blood package.lock ./
 COPY core ./core
 COPY render3d ./render3d
+COPY ui ./ui
 COPY wasm ./wasm
 COPY server ./server
 

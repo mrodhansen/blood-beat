@@ -1,0 +1,8 @@
+Package {
+    name: "beatblood_ui"
+    deps: [
+        Dep { name: "beatblood_core", source: .Path { path: "../core" } },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.web", source: .Blood }
+    ]
+}

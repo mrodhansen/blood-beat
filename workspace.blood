@@ -1,3 +1,4 @@
 Workspace {
-    members: ["core", "render3d", "wasm", "server"]
+    toolchain: "0.0.23"
+    members: ["core", "render3d", "ui", "wasm", "server"]
 }

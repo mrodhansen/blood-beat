@@ -26,9 +26,10 @@ Almost all CPU-side logic is written in Blood:
 
 - `core/`: 5×5 grid rules, beat clock, timing windows, cooldowns, combo scaling, all 9 abilities, rhythm note generation/judging, and CPU opponent.
 - `render3d/`: Pure Blood 3D graphics engine (3D math, binary GLB model parser and vertex baker, procedural geometry for the deck and concert venue, two-link inverse kinematics fighter animation, off-axis locked camera, mirrored floor reflection camera, lobby faceoff camera, combat FX, and 480-particle bouncing spark physics). Zero Three.js.
-- `wasm/`: WebAssembly exports compiling `core` + `render3d` into `web/beatblood.wasm`.
+- `ui/`: Pure Blood UI built on Blood's official `ui` and `ui.web` packages (lobby, character/track/difficulty selectors, online room panel with native text field, controls overlay, in-match HUD, life/hype meters, beat track, action keys, FNF rhythm note highways, and match-over screen). Zero Tailwind and zero HTML UI templates.
+- `wasm/`: WebAssembly exports compiling `core` + `render3d` + `ui` into `web/beatblood.wasm`.
 - `server/`: Blood HTTP static file server and WebSocket online matchmaking/simulation server.
-- `web/`: Thin WebGL2 shader host (`gl_renderer.js`), Web Audio/music/announcer engine, HUD, and side rhythm overlay.
+- `web/`: Thin browser host (`gl_renderer.js` for WebGL2 shaders, `ui_host.js` for Blood's `ui.web` canvas surface, `audio.js` for Web Audio/music/announcer, and `app.js` bridge).
 
 The earlier Three.js version is preserved on branch `backup/threejs-v1` (tag `v1-threejs-backup`).
 

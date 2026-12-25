@@ -1,0 +1,78 @@
+namespace beatblood_ui
+
+test "lobby renders quads, images, tris, strokes, runs, and controls" {
+    let m = UiModel.new()
+    m.ready = true
+    let s = ui.web.Surface.open<Msg>(1280.0f32, 720.0f32, false)
+    let h = s.step_with(mut m, 1000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, draw, on)
+    assert h.quads > 10u32
+    assert h.images >= 7u32 // logo + 3 P1 portraits + 3 P2 portraits
+    assert h.tris > 10u32   // VS emblem + icons + stripes + waveforms
+    assert h.strokes > 5u32
+    assert h.runs > 10u32
+    assert h.controls >= 14u32 // mode btns + controls + mute + 6 char cards + 3 diffs + 3 tracks + PLAY
+}
+
+test "online mode exposes room code text field and sanitizes input" {
+    let m = UiModel.new()
+    m.ready = true
+    m.mode = 1u8
+    let s = ui.web.Surface.open<Msg>(1280.0f32, 720.0f32, false)
+    let h = s.step_with(mut m, 1000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, draw, on)
+    assert h.controls >= 8u32
+    assert sanitize_room_code("ab-9z!q") == "AB9Z"
+    assert pad_score_6(420) == "000420"
+    assert format_mult(135) == "1.35×"
+}
+
+test "match hud renders life bars, beat track, action keys, and fnf highway" {
+    let m = UiModel.new()
+    m.enter_arena(0u8)
+    let st = beatblood_core.MatchState.new(
+        beatblood_core.GameMode.VsCpu,
+        beatblood_core.CharacterId.Vex,
+        beatblood_core.CharacterId.Bastion,
+        1u8,
+        1u8,
+        12345u64,
+    )
+    st.players[0u64].hype = 100
+    st.players[0u64].combo = 6
+    st.players[0u64].fnf.active = true
+    st.players[0u64].fnf.ability_slot = 1u8
+    st.players[0u64].fnf.notes.push(beatblood_core.FnfNote {
+        lane: 0u8,
+        target_ms: 450.0,
+        scale_degree: 0,
+        status: beatblood_core.NoteStatus.Pending,
+    })
+    st.players[0u64].fnf.notes.push(beatblood_core.FnfNote {
+        lane: 3u8,
+        target_ms: 700.0,
+        scale_degree: 2,
+        status: beatblood_core.NoteStatus.Pending,
+    })
+    m.sync_from_match(st)
+    m.lane_vis[0u64].trigger(0u8, "SICK!", 1u8)
+
+    let s = ui.web.Surface.open<Msg>(1280.0f32, 720.0f32, false)
+    let h = s.step_with(mut m, 2000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, draw, on)
+    assert h.images == 2u32 // P1 + P2 portraits
+    assert h.tris > 40u32   // HP/hype meters + beat track + FNF arrows & flashes
+    assert h.strokes > 20u32
+    assert h.runs > 10u32
+}
+
+test "match over screen renders victory overlay and rematch/lobby controls" {
+    let m = UiModel.new()
+    m.screen = Screen.MatchOver
+    m.outcome = 1i8
+    m.result_my_score = 3
+    m.result_opp_score = 1
+    m.result_combo_score = 18450
+    let s = ui.web.Surface.open<Msg>(1280.0f32, 720.0f32, false)
+    let h = s.step_with(mut m, 3000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, draw, on)
+    assert h.images == 1u32
+    assert h.controls >= 2u32
+    assert h.runs >= 5u32
+}
